@@ -1,10 +1,11 @@
 import type {
   ClickUpTask,
   FormattedReportOutput,
-  ParsedActionItem,
+  ParsedFollowUpItem,
   PhotoAttachment,
   QuoteItem,
   ServiceReport,
+  StructuredReportDraft,
 } from '@/types';
 
 export interface FormatReportOptions {
@@ -17,11 +18,12 @@ export interface FormatReportOptions {
 }
 
 export interface StrictReportSectionsInput {
-  equipmentSummary: string[];
-  keyFindings: string[];
-  actionsTaken: ParsedActionItem[];
+  arrivalStatus?: string;
+  equipmentSummary?: string[];
+  findings: string[];
+  actionsTaken: string[];
   testingAndHandover: string;
-  followUpItems: string[];
+  followUpItems?: Array<string | ParsedFollowUpItem>;
 }
 
 export function formatDuration(minutes: number): string {
@@ -90,6 +92,7 @@ export function createEmptyReport(
     serviceStatus: 'completed',
     summaryNotesMarkdown: '',
     rawTranscript: '',
+    structuredDraft: undefined,
     speechLang: defaultSpeechLang,
     photos: [],
     followUps: [],
@@ -104,15 +107,38 @@ function cleanBulletText(line: string): string {
   return line.replace(/^\s*(?:[-*+]|(?:\d+\.))\s+/, '').trim();
 }
 
-function normalizeBulletList(lines: string[]): string[] {
+function normalizeBulletList(lines: string[] | undefined): string[] {
+  if (!lines) return [];
   return lines
     .map((line) => cleanBulletText(line))
     .filter((line) => line.length > 0 && line !== '---');
 }
 
+function formatActionBullet(line: string): string {
+  const cleaned = cleanBulletText(line);
+  if (/^\*\*[^*]+:\*\*/.test(cleaned)) return cleaned;
+  const colonMatch = /^([^:]{2,42}):\s+(.+)$/.exec(cleaned);
+  if (colonMatch && colonMatch[1] && colonMatch[2]) {
+    return `**${colonMatch[1].trim()}:** ${colonMatch[2].trim()}`;
+  }
+  return cleaned;
+}
+
+function formatParsedFollowUpLine(item: string | ParsedFollowUpItem): string {
+  if (typeof item === 'string') return cleanBulletText(item);
+  const title = item.title.trim();
+  if (!title) return '';
+  const assignee = item.assignee.trim();
+  const notes = item.notes.trim();
+  const parts: string[] = [title];
+  if (assignee) parts.push(`(Owner: ${assignee})`);
+  if (notes) parts.push(`— ${notes}`);
+  return parts.join(' ');
+}
+
 /**
- * Builds the strict body sections (used by /api/voice/parse so editor notes
- * match the exact report sections without duplicating the top metadata header).
+ * Builds the strict Markdown body sections from structured fields.
+ * Used both by /api/voice/parse and when the user tweaks structured fields in the UI.
  */
 export function buildStrictReportBodyMarkdown(
   sections: StrictReportSectionsInput
@@ -128,44 +154,46 @@ export function buildStrictReportBodyMarkdown(
     );
   }
 
-  const findings = normalizeBulletList(sections.keyFindings);
+  const arrival = sections.arrivalStatus?.trim();
+  const findings = normalizeBulletList(sections.findings);
+  const findingBullets: string[] = [];
+  if (arrival) {
+    findingBullets.push(`* **Arrival / Site Status:** ${arrival}`);
+  }
+  for (const finding of findings) {
+    if (arrival && finding.toLowerCase() === arrival.toLowerCase()) continue;
+    findingBullets.push(`* ${finding}`);
+  }
+
   blocks.push(
     [
       '### **Key Findings & Troubleshooting**',
-      ...(findings.length > 0
-        ? findings.map((item) => `* ${item}`)
+      ...(findingBullets.length > 0
+        ? findingBullets
         : ['* Site inspection and diagnostic checks completed.']),
     ].join('\n')
   );
 
-  const actionLines: string[] = [];
-  for (const act of sections.actionsTaken) {
-    const category = act.category.trim();
-    const detail = act.detail.trim();
-    if (!detail) continue;
-    if (category) {
-      actionLines.push(`* **${category}:** ${detail}`);
-    } else {
-      actionLines.push(`* ${detail}`);
-    }
-  }
+  const actionLines = normalizeBulletList(sections.actionsTaken)
+    .filter(
+      (line) => !/testing,\s*verification\s*&\s*client\s*handover/i.test(line)
+    )
+    .map((line) => `* ${formatActionBullet(line)}`);
 
   const testingDetail = sections.testingAndHandover.trim();
-  const hasExplicitTesting = actionLines.some((l) =>
-    /testing,\s*verification\s*&\s*client\s*handover/i.test(l)
+  actionLines.push(
+    `* **Testing, Verification & Client Handover:** ${
+      testingDetail ||
+      'Functional verification and system checks completed; system confirmed operational.'
+    }`
   );
-  if (!hasExplicitTesting) {
-    actionLines.push(
-      `* **Testing, Verification & Client Handover:** ${
-        testingDetail ||
-        'Functional verification and system checks completed; system confirmed operational.'
-      }`
-    );
-  }
 
   blocks.push(['### **Actions Taken**', ...actionLines].join('\n'));
 
-  const followUps = normalizeBulletList(sections.followUpItems);
+  const followUps = (sections.followUpItems ?? [])
+    .map(formatParsedFollowUpLine)
+    .filter((line) => line.length > 0);
+
   if (followUps.length > 0) {
     blocks.push(
       [
@@ -176,6 +204,18 @@ export function buildStrictReportBodyMarkdown(
   }
 
   return blocks.join('\n\n---\n\n');
+}
+
+export function buildStructuredDraftMarkdown(
+  draft: StructuredReportDraft
+): string {
+  return buildStrictReportBodyMarkdown({
+    arrivalStatus: draft.arrivalStatus,
+    equipmentSummary: draft.equipmentSummary,
+    findings: draft.findings,
+    actionsTaken: draft.actionsTaken,
+    testingAndHandover: draft.testingAndHandover,
+  });
 }
 
 interface ExtractedMarkdownSections {
@@ -256,7 +296,6 @@ function parseEditorMarkdownSections(markdown: string): ExtractedMarkdownSection
       continue;
     }
 
-    // Skip top metadata bullets if user pasted a full report header into the editor
     if (
       currentBucket === 'header' &&
       /^\*\s+\*\*(?:Date|Time|Prepared By|Client\s*\/\s*Project|Location):\*\*/i.test(
@@ -364,7 +403,9 @@ export function formatServiceReport(
   report: ServiceReport,
   options: FormatReportOptions = {}
 ): FormattedReportOutput {
-  const parsed = parseEditorMarkdownSections(report.summaryNotesMarkdown);
+  const parsed = parseEditorMarkdownSections(
+    report.summaryNotesMarkdown || report.rawTranscript || ''
+  );
 
   // Build diagram lookup for linking in follow-up bullets
   const floorPlans = report.photos.filter((p) => p.category === 'floor_plan');
@@ -400,9 +441,7 @@ export function formatServiceReport(
     report.taskTitle.trim() || report.projectName.trim(),
   ].filter(Boolean);
   const clientProjectLine =
-    clientProjectParts.length > 0
-      ? clientProjectParts.join(' - ')
-      : 'N/A';
+    clientProjectParts.length > 0 ? clientProjectParts.join(' - ') : 'N/A';
 
   const locationLine = report.siteLocation.trim() || 'N/A';
   const preparedBy = report.technicianName.trim() || 'Technician';
@@ -425,7 +464,12 @@ export function formatServiceReport(
   // 2. Equipment Summary (Optional — omit entirely when no hardware is involved)
   const hardwareFromForm = report.quoteItems
     .filter((q) => q.equipmentName.trim() || q.modelOrSku.trim())
-    .map((q) => formatQuoteItemAsEquipmentBullet(q, report.siteLocation || report.projectName));
+    .map((q) =>
+      formatQuoteItemAsEquipmentBullet(
+        q,
+        report.siteLocation || report.projectName
+      )
+    );
 
   const equipmentBullets = dedupeStrings([
     ...parsed.equipmentBullets,
@@ -457,15 +501,9 @@ export function formatServiceReport(
   );
 
   // 4. Actions Taken (Required, including Testing, Verification & Client Handover)
-  const actionsBullets = dedupeStrings(parsed.actionsBullets).map((line) => {
-    // Ensure bold category prefix if already formatted as "Category: detail"
-    if (/^\*\*[^*]+:\*\*/.test(line)) return line;
-    const colonMatch = /^([^:]{2,42}):\s+(.+)$/.exec(line);
-    if (colonMatch && colonMatch[1] && colonMatch[2]) {
-      return `**${colonMatch[1].trim()}:** ${colonMatch[2].trim()}`;
-    }
-    return line;
-  });
+  const actionsBullets = dedupeStrings(parsed.actionsBullets).map(
+    formatActionBullet
+  );
 
   const hasHandoverBullet = actionsBullets.some((line) =>
     /testing,\s*verification\s*&\s*client\s*handover/i.test(line)
@@ -486,7 +524,9 @@ export function formatServiceReport(
           : report.serviceStatus === 'monitoring'
             ? 'Completed functional verification; system handed over under client monitoring.'
             : 'Completed interim testing and updated client on required follow-up steps.';
-    actionsBullets.push(`**Testing, Verification & Client Handover:** ${statusNote}`);
+    actionsBullets.push(
+      `**Testing, Verification & Client Handover:** ${statusNote}`
+    );
   }
 
   blocks.push(
@@ -495,7 +535,7 @@ export function formatServiceReport(
     )
   );
 
-  // 5. Follow-Up Action Items (Optional — omit entirely if job is complete with no open items)
+  // 5. Follow-Up Action Items (Optional — prefer structured form items to avoid duplicating Markdown notes)
   const followUpFromForm = report.followUps
     .filter((f) => f.title.trim())
     .map((f) => {
@@ -520,9 +560,11 @@ export function formatServiceReport(
     ? [`Quote / Sales Handoff: ${report.quoteHandoffSummary.trim()}`]
     : [];
 
+  // Only fall back to markdown follow-up bullets if the structured form has none
   const allFollowUps = dedupeStrings([
-    ...parsed.followUpBullets,
-    ...followUpFromForm,
+    ...(followUpFromForm.length > 0
+      ? followUpFromForm
+      : parsed.followUpBullets),
     ...quoteSummaryFollowUp,
   ]);
 

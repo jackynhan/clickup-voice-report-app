@@ -91,6 +91,7 @@ export interface FollowUpItem {
   priority: FollowUpPriority;
   notes: string;
   linkedAttachmentIds: string[];
+  source?: 'ai' | 'manual';
 }
 
 export type QuoteProposalType =
@@ -111,6 +112,7 @@ export interface QuoteItem {
   proposalType: QuoteProposalType;
   urgency: QuoteUrgency;
   engineeringNotes: string;
+  source?: 'ai' | 'manual';
 }
 
 export type ServiceStatus =
@@ -118,6 +120,14 @@ export type ServiceStatus =
   | 'follow_up_required'
   | 'pending_parts'
   | 'monitoring';
+
+export interface StructuredReportDraft {
+  arrivalStatus: string;
+  findings: string[];
+  actionsTaken: string[];
+  testingAndHandover: string;
+  equipmentSummary?: string[];
+}
 
 export interface ServiceReport {
   id: string;
@@ -136,6 +146,7 @@ export interface ServiceReport {
   serviceStatus: ServiceStatus;
   summaryNotesMarkdown: string;
   rawTranscript?: string;
+  structuredDraft?: StructuredReportDraft;
   speechLang: string;
   photos: PhotoAttachment[];
   followUps: FollowUpItem[];
@@ -167,39 +178,29 @@ export interface VoiceParseRequest {
   };
 }
 
-export interface SuggestedFollowUp {
+export interface ParsedFollowUpItem {
   title: string;
-  assignee?: string;
-  priority?: FollowUpPriority;
-  notes?: string;
+  assignee: string;
+  notes: string;
 }
 
-export interface SuggestedQuoteItem {
-  equipmentName: string;
-  modelOrSku?: string;
-  quantity?: number;
-  unit?: string;
-  proposalType?: QuoteProposalType;
-  urgency?: QuoteUrgency;
-  engineeringNotes?: string;
-}
-
-export interface ParsedActionItem {
-  category: string;
-  detail: string;
+export interface ParsedQuoteItem {
+  item: string;
+  qty: number;
+  notes: string;
 }
 
 export interface VoiceParseResponse {
   provider: 'gemini' | 'openai' | 'heuristic';
   modelUsed?: string;
-  formattedMarkdown: string;
+  arrivalStatus: string;
+  findings: string[];
+  actionsTaken: string[];
+  testingAndHandover: string;
   equipmentSummary?: string[];
-  keyFindings?: string[];
-  actionsTaken?: ParsedActionItem[];
-  testingAndHandover?: string;
-  followUpItems?: string[];
-  suggestedFollowUps: SuggestedFollowUp[];
-  suggestedQuoteItems: SuggestedQuoteItem[];
+  followUpItems: ParsedFollowUpItem[];
+  quoteItems: ParsedQuoteItem[];
+  formattedMarkdown: string;
   suggestedDurationMinutes: number | null;
   notice?: string;
 }

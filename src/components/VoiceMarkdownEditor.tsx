@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import {
   AlertTriangle,
@@ -10,26 +10,26 @@ import {
   Edit3,
   Eye,
   Heading3,
+  LayoutList,
   List,
   Loader2,
   Mic,
   MicOff,
-  RotateCcw,
   Sparkles,
-  Wand2,
 } from 'lucide-react';
 import { useVoiceDictation } from '@/hooks/useVoiceDictation';
 import { cn } from '@/lib/cn';
+import { buildStructuredDraftMarkdown } from '@/services/reportFormatter';
 import type {
   ServiceStatus,
-  SuggestedFollowUp,
-  SuggestedQuoteItem,
+  StructuredReportDraft,
   VoiceParseResponse,
 } from '@/types';
 
 interface VoiceMarkdownEditorProps {
-  value: string;
-  rawTranscript?: string;
+  rawTranscript: string;
+  summaryNotesMarkdown: string;
+  structuredDraft?: StructuredReportDraft;
   taskContext: {
     taskTitle: string;
     clientName: string;
@@ -41,17 +41,17 @@ interface VoiceMarkdownEditorProps {
     endTime: string;
     serviceStatus: ServiceStatus;
   };
-  onChange: (nextMarkdown: string) => void;
-  onRawTranscriptUpdate?: (transcript: string) => void;
-  onApplyParsedSuggestions: (payload: {
-    followUps: SuggestedFollowUp[];
-    quoteItems: SuggestedQuoteItem[];
-    durationMinutes: number | null;
-  }) => void;
+  onRawTranscriptChange: (transcript: string) => void;
+  onMarkdownChange: (nextMarkdown: string) => void;
+  onStructuredDraftChange: (
+    nextDraft: StructuredReportDraft,
+    nextMarkdown: string
+  ) => void;
+  onAutoFillFromSummary: (parsed: VoiceParseResponse) => void;
 }
 
-const DEMO_CANTONESE_NOTE =
-  '今日喺18樓Boardroom檢查咗Q-SYS DSP同HDMI Matrix，做咗大約一個半鐘。發現Teams會議遠端有明顯回音，係AEC reference routing錯咗同埋USB-C線有接觸不良導致間中黑畫面。已經重新調整Q-SYS AEC設定同測試正常。下次需要跟進檢查枱底走線同埋更新線路圖。另外建議報價更換一條3米主動式USB-C線同加裝一隻Shure MXA920天花收音咪做升級。';
+const SAMPLE_WHOLE_STORY =
+  '今日去到18樓Boardroom做咗大約一個半鐘。到達現場時客戶反映Microsoft Teams會議遠端有明顯回音，而且接駁Laptop USB-C線時間中會黑畫面兩秒。檢查咗Q-SYS DSP設計同HDMI Matrix，發現Q-SYS入面AEC reference routing錯咗，同埋枱面條USB-C線插頭鬆咗導致接觸不良。已經重新設定Q-SYS AEC routing，重新固定枱底接線，同客戶IT做咗兩次Microsoft Teams通話測試，確認回音完全解決同畫面穩定，已經交接比客戶。下次需要叫Daniel跟進再返去重拉枱底走線同更新線路圖。另外建議報價更換一條3米主動式USB-C線同加裝一隻Shure MXA920天花收音咪做升級。';
 
 function formatTimer(seconds: number): string {
   const m = String(Math.floor(seconds / 60)).padStart(2, '0');
@@ -59,147 +59,49 @@ function formatTimer(seconds: number): string {
   return `${m}:${s}`;
 }
 
-function hasGeneratedSectionHeadings(text: string): boolean {
-  return /^#{2,4}\s*\*?\*?(?:Service Report|Equipment Summary|Key Findings|Actions Taken|Follow-Up Action Items)/im.test(
-    text
-  );
-}
-
-/**
- * Strips previously generated Markdown headings and divider scaffolding
- * so re-structuring edited notes never duplicates headers or nests bullets.
- */
-function extractCleanSourceNotes(text: string): string {
-  if (!hasGeneratedSectionHeadings(text)) {
-    return text.trim();
-  }
-
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
-  const out: string[] = [];
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || /^-{3,}$/.test(trimmed)) continue;
-    if (
-      /^#{1,4}\s*\*?\*?(?:service report|equipment summary|key findings(?:\s*&\s*troubleshooting)?|actions taken|follow-?up action items?|attachments reference)\*?\*?/i.test(
-        trimmed
-      )
-    ) {
-      continue;
-    }
-    const clean = trimmed
-      .replace(/^(?:[-*+]|(?:\d+\.))\s+/, '')
-      .replace(/^\*\*([^*]{1,48}):\*\*\s*/, '$1: ')
-      .trim();
-    if (clean) out.push(clean);
-  }
-
-  return out.join('\n').trim() || text.trim();
-}
-
 export function VoiceMarkdownEditor({
-  value,
-  rawTranscript = '',
+  rawTranscript,
+  summaryNotesMarkdown,
+  structuredDraft,
   taskContext,
-  onChange,
-  onRawTranscriptUpdate,
-  onApplyParsedSuggestions,
+  onRawTranscriptChange,
+  onMarkdownChange,
+  onStructuredDraftChange,
+  onAutoFillFromSummary,
 }: VoiceMarkdownEditorProps) {
-  const [mode, setMode] = useState<'edit' | 'preview'>('edit');
+  const [viewMode, setViewMode] = useState<'fields' | 'markdown' | 'preview'>(
+    'fields'
+  );
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
   const [lastParseResult, setLastParseResult] =
     useState<VoiceParseResponse | null>(null);
-  const [suggestionsApplied, setSuggestionsApplied] = useState(false);
-  const [lastStructuredOutput, setLastStructuredOutput] = useState<string>('');
-  const [rawNotesSnapshot, setRawNotesSnapshot] = useState<string>(rawTranscript);
+  const [lastSummarizedStory, setLastSummarizedStory] = useState<string>('');
 
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const valueRef = useRef(value);
-  valueRef.current = value;
-  const rawNotesRef = useRef(rawNotesSnapshot);
-  rawNotesRef.current = rawNotesSnapshot;
-
-  // Keep raw snapshot synced when switching between reports
-  useEffect(() => {
-    setRawNotesSnapshot(rawTranscript);
-    if (!value.trim()) {
-      setLastStructuredOutput('');
-      setLastParseResult(null);
-    }
-  }, [rawTranscript, value]);
+  const markdownRef = useRef<HTMLTextAreaElement | null>(null);
+  const rawTranscriptRef = useRef(rawTranscript);
+  rawTranscriptRef.current = rawTranscript;
 
   const handleFinalSegment = useCallback(
     (segment: string) => {
-      const current = valueRef.current;
+      const current = rawTranscriptRef.current;
       const separator = current.trim().length > 0 ? '\n' : '';
-      const nextValue = `${current}${separator}${segment}`;
-      onChange(nextValue);
-
-      // Preserve clean raw transcript separately so Structure stays idempotent
-      const currentRaw = rawNotesRef.current;
-      const rawSep = currentRaw.trim().length > 0 ? '\n' : '';
-      const nextRaw = `${currentRaw}${rawSep}${segment}`;
-      setRawNotesSnapshot(nextRaw);
-      onRawTranscriptUpdate?.(nextRaw);
+      onRawTranscriptChange(`${current}${separator}${segment}`);
     },
-    [onChange, onRawTranscriptUpdate]
+    [onRawTranscriptChange]
   );
 
-  // Silently defaults to zh-HK (or NEXT_PUBLIC_SPEECH_LANG) for seamless mixed Cantonese/English dictation
+  // Silently defaults to zh-HK for seamless mixed Cantonese / English voice dictation
   const dictation = useVoiceDictation({
     onFinalTranscript: handleFinalSegment,
   });
 
-  const handleManualTextChange = (nextText: string) => {
-    onChange(nextText);
-    if (!hasGeneratedSectionHeadings(nextText)) {
-      setRawNotesSnapshot(nextText);
-      onRawTranscriptUpdate?.(nextText);
-    }
-  };
-
-  const insertMarkdownSnippet = (
-    before: string,
-    after = '',
-    placeholder = ''
-  ) => {
-    const el = textareaRef.current;
-    if (!el) {
-      onChange(`${value}${value ? '\n' : ''}${before}${placeholder}${after}`);
-      return;
-    }
-
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const selected = value.slice(start, end) || placeholder;
-    const next =
-      value.slice(0, start) + before + selected + after + value.slice(end);
-    onChange(next);
-
-    requestAnimationFrame(() => {
-      el.focus();
-      const cursorPos = start + before.length + selected.length;
-      el.setSelectionRange(cursorPos, cursorPos);
-    });
-  };
-
-  const isAlreadyStructuredUnchanged = Boolean(
-    lastStructuredOutput.trim() &&
-      value.trim() === lastStructuredOutput.trim()
-  );
-
-  const handleStructureWithAI = async () => {
-    const trimmedValue = value.trim();
-    if (!trimmedValue) {
+  const handleSummarizeAndFill = async () => {
+    const story = rawTranscript.trim();
+    if (!story) {
       setParseError(
-        'Dictate or type your service notes first before structuring.'
+        'Record or type your visit story above first before clicking Summarize & Fill Report.'
       );
-      return;
-    }
-
-    // Prevent redundant re-structuring when nothing has changed since the last pass
-    if (isAlreadyStructuredUnchanged) {
       return;
     }
 
@@ -207,26 +109,15 @@ export function VoiceMarkdownEditor({
       dictation.stopListening();
     }
 
-    // Snapshot raw notes before the first structure pass, or strip generated headers if re-structuring edits
-    let cleanSourceToSend = trimmedValue;
-    if (!hasGeneratedSectionHeadings(trimmedValue)) {
-      setRawNotesSnapshot(trimmedValue);
-      onRawTranscriptUpdate?.(trimmedValue);
-      cleanSourceToSend = trimmedValue;
-    } else {
-      cleanSourceToSend = extractCleanSourceNotes(trimmedValue);
-    }
-
     setParsing(true);
     setParseError(null);
-    setSuggestionsApplied(false);
 
     try {
       const response = await fetch('/api/voice/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          transcript: cleanSourceToSend,
+          transcript: story,
           taskContext,
         }),
       });
@@ -239,112 +130,113 @@ export function VoiceMarkdownEditor({
       }
 
       const data = (await response.json()) as VoiceParseResponse;
-      onChange(data.formattedMarkdown);
-      setLastStructuredOutput(data.formattedMarkdown);
       setLastParseResult(data);
+      setLastSummarizedStory(story);
+      onAutoFillFromSummary(data);
+      setViewMode('fields');
     } catch (err) {
       setParseError(
-        err instanceof Error ? err.message : 'Failed to parse voice notes.'
+        err instanceof Error
+          ? err.message
+          : 'Failed to summarize visit story.'
       );
     } finally {
       setParsing(false);
     }
   };
 
-  const handleRestoreRawNotes = () => {
-    if (!rawNotesSnapshot.trim()) return;
-    onChange(rawNotesSnapshot);
-    setLastStructuredOutput('');
-    setParseError(null);
+  const currentDraft: StructuredReportDraft = structuredDraft ?? {
+    arrivalStatus: '',
+    findings: [],
+    actionsTaken: [],
+    testingAndHandover: '',
+    equipmentSummary: [],
   };
 
-  const handleApplySuggestions = () => {
-    if (!lastParseResult) return;
-    onApplyParsedSuggestions({
-      followUps: lastParseResult.suggestedFollowUps,
-      quoteItems: lastParseResult.suggestedQuoteItems,
-      durationMinutes: lastParseResult.suggestedDurationMinutes,
+  const updateDraftField = (patch: Partial<StructuredReportDraft>) => {
+    const nextDraft: StructuredReportDraft = {
+      ...currentDraft,
+      ...patch,
+    };
+    const nextMarkdown = buildStructuredDraftMarkdown(nextDraft);
+    onStructuredDraftChange(nextDraft, nextMarkdown);
+  };
+
+  const insertMarkdownSnippet = (
+    before: string,
+    after = '',
+    placeholder = ''
+  ) => {
+    const el = markdownRef.current;
+    if (!el) {
+      onMarkdownChange(
+        `${summaryNotesMarkdown}${summaryNotesMarkdown ? '\n' : ''}${before}${placeholder}${after}`
+      );
+      return;
+    }
+
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const selected = summaryNotesMarkdown.slice(start, end) || placeholder;
+    const next =
+      summaryNotesMarkdown.slice(0, start) +
+      before +
+      selected +
+      after +
+      summaryNotesMarkdown.slice(end);
+    onMarkdownChange(next);
+
+    requestAnimationFrame(() => {
+      el.focus();
+      const cursorPos = start + before.length + selected.length;
+      el.setSelectionRange(cursorPos, cursorPos);
     });
-    setSuggestionsApplied(true);
   };
 
-  const hasExtractableSuggestions =
-    lastParseResult &&
-    (lastParseResult.suggestedFollowUps.length > 0 ||
-      lastParseResult.suggestedQuoteItems.length > 0 ||
-      lastParseResult.suggestedDurationMinutes !== null);
+  const isUpToDate = Boolean(
+    lastSummarizedStory && rawTranscript.trim() === lastSummarizedStory
+  );
 
-  const canRestoreRaw = Boolean(
-    rawNotesSnapshot.trim() &&
-      value.trim() !== rawNotesSnapshot.trim() &&
-      hasGeneratedSectionHeadings(value)
+  const hasStructuredContent = Boolean(
+    summaryNotesMarkdown.trim() ||
+      currentDraft.arrivalStatus.trim() ||
+      currentDraft.findings.length > 0 ||
+      currentDraft.actionsTaken.length > 0 ||
+      currentDraft.testingAndHandover.trim()
   );
 
   return (
     <section
       aria-labelledby="voice-editor-heading"
-      className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5"
+      className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 space-y-4"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-        <div>
-          <h2
-            id="voice-editor-heading"
-            className="text-base font-bold text-slate-900"
-          >
-            2. Voice Dictation & Service Notes
-          </h2>
-          <p className="text-xs text-slate-500">
-            Speak or type naturally in Cantonese, Chinese, or English — AI auto-detects language and formats cleanly.
-          </p>
-        </div>
-
-        {/* Edit / Preview toggle */}
-        <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1">
-          <button
-            id="btn-editor-mode-edit"
-            type="button"
-            onClick={() => setMode('edit')}
-            className={cn(
-              'inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition',
-              mode === 'edit'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            )}
-          >
-            <Edit3 className="h-3.5 w-3.5" />
-            Edit
-          </button>
-          <button
-            id="btn-editor-mode-preview"
-            type="button"
-            onClick={() => setMode('preview')}
-            className={cn(
-              'inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition',
-              mode === 'preview'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            )}
-          >
-            <Eye className="h-3.5 w-3.5" />
-            Preview
-          </button>
-        </div>
+      {/* Header */}
+      <div className="border-b border-slate-100 pb-3">
+        <h2
+          id="voice-editor-heading"
+          className="text-base font-bold text-slate-900"
+        >
+          2. Tell the Whole Story &amp; Auto-Fill Report
+        </h2>
+        <p className="mt-0.5 text-xs text-slate-500">
+          Dictate or type your entire visit naturally (Cantonese, Chinese, or English). Gemini summarizes your story and auto-fills all sections below without touching uploaded photos or diagrams.
+        </p>
       </div>
 
-      {/* Voice Control Deck (no manual language switcher — auto-detected) */}
-      <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/90 p-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-1 items-center gap-2.5">
+      {/* PART A: Raw Story Input (Strictly Separate from Structured Output) */}
+      <div className="rounded-xl border border-slate-200 bg-slate-50/90 p-3.5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-1 flex-wrap items-center gap-2.5">
             <button
               id="btn-voice-dictate"
               type="button"
               onClick={dictation.toggleListening}
               disabled={!dictation.isSupported}
               className={cn(
-                'inline-flex min-h-[50px] flex-1 items-center justify-center gap-2.5 rounded-xl px-5 text-sm font-bold shadow-xs transition active:scale-[0.98] sm:flex-none disabled:cursor-not-allowed disabled:opacity-50',
+                'inline-flex min-h-[50px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold shadow-xs transition active:scale-[0.98] sm:flex-none disabled:cursor-not-allowed disabled:opacity-50',
                 dictation.isListening
                   ? 'mic-recording-pulse bg-red-600 text-white hover:bg-red-700'
-                  : 'bg-blue-700 text-white hover:bg-blue-800'
+                  : 'bg-slate-900 text-white hover:bg-slate-800'
               )}
             >
               {dictation.isListening ? (
@@ -361,154 +253,286 @@ export function VoiceMarkdownEditor({
             </button>
 
             <button
-              id="btn-ai-structure"
+              id="btn-ai-summarize-fill"
               type="button"
-              onClick={handleStructureWithAI}
-              disabled={parsing || !value.trim() || isAlreadyStructuredUnchanged}
-              title={
-                isAlreadyStructuredUnchanged
-                  ? 'Notes are already structured. Edit or dictate more notes to re-run.'
-                  : 'Format notes into the strict Service Report template'
-              }
+              onClick={handleSummarizeAndFill}
+              disabled={parsing || !rawTranscript.trim()}
               className={cn(
-                'inline-flex min-h-[50px] items-center justify-center gap-1.5 rounded-xl border px-4 text-sm font-semibold shadow-xs transition active:scale-[0.98] disabled:cursor-not-allowed',
-                isAlreadyStructuredUnchanged
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 opacity-90'
-                  : 'border-blue-200 bg-white text-blue-800 hover:bg-blue-50 disabled:opacity-50'
+                'inline-flex min-h-[50px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold shadow-xs transition active:scale-[0.98] sm:flex-none disabled:cursor-not-allowed disabled:opacity-50',
+                isUpToDate
+                  ? 'border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                  : 'bg-blue-700 text-white hover:bg-blue-800'
               )}
             >
               {parsing ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
-              ) : isAlreadyStructuredUnchanged ? (
+              ) : isUpToDate ? (
                 <Check className="h-4 w-4 text-emerald-700" />
               ) : (
                 <Sparkles className="h-4 w-4" />
               )}
               <span>
                 {parsing
-                  ? 'Structuring...'
-                  : isAlreadyStructuredUnchanged
-                    ? 'Structured'
-                    : 'Structure'}
+                  ? 'Summarizing...'
+                  : isUpToDate
+                    ? 'Re-Summarize & Fill'
+                    : 'Summarize & Fill Report'}
               </span>
             </button>
           </div>
 
-          {canRestoreRaw && (
+          {!rawTranscript.trim() && (
             <button
-              id="btn-restore-raw-notes"
+              id="btn-insert-demo-story"
               type="button"
-              onClick={handleRestoreRawNotes}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
-              title="Restore your original unformatted voice notes"
+              onClick={() => onRawTranscriptChange(SAMPLE_WHOLE_STORY)}
+              className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 transition hover:border-blue-300 hover:text-blue-700"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Restore Raw</span>
+              Sample Story
             </button>
           )}
         </div>
 
-        {/* Live interim transcript indicator */}
         {dictation.isListening && (
-          <div className="mt-3 rounded-lg border border-red-200 bg-white px-3 py-2 text-xs text-slate-700">
+          <div className="rounded-lg border border-red-200 bg-white px-3 py-2 text-xs text-slate-700">
             <span className="font-semibold text-red-600">Listening: </span>
             <span>
               {dictation.interimTranscript ||
-                'Speak naturally in Cantonese or English...'}
+                'Tell the full story in Cantonese, Chinese, or English...'}
             </span>
           </div>
         )}
 
+        <div>
+          <label
+            htmlFor="field-raw-story"
+            className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-500"
+          >
+            Raw Visit Story (Preserved Separately — Safe to Re-Summarize)
+          </label>
+          <textarea
+            id="field-raw-story"
+            rows={5}
+            value={rawTranscript}
+            onChange={(e) => onRawTranscriptChange(e.target.value)}
+            placeholder="Record or type the whole visit: arrival status, findings, actions taken to resolve the issue, testing/handover, and any follow-up actions or upgrade recommendations."
+            className="w-full rounded-xl border border-slate-300 bg-white p-3.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          />
+        </div>
+
         {!dictation.isSupported && (
-          <p className="mt-2.5 text-xs text-slate-600">
-            Browser Web Speech API is unavailable on this browser (works best in Chrome / Edge / iOS Safari). Type or paste notes below and tap{' '}
-            <strong>Structure</strong>.
+          <p className="text-xs text-slate-500">
+            Browser Web Speech API is unavailable on this browser. Type or paste your full visit story above and tap{' '}
+            <strong>Summarize &amp; Fill Report</strong>.
           </p>
         )}
 
         {dictation.error && (
-          <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+          <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>{dictation.error}</span>
           </div>
         )}
 
         {parseError && (
-          <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+          <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>{parseError}</span>
           </div>
         )}
-      </div>
 
-      {/* Parsed suggestions banner */}
-      {lastParseResult && (
-        <div
-          className={cn(
-            'mt-3 rounded-xl border p-3 text-xs',
-            lastParseResult.provider === 'heuristic'
-              ? 'border-amber-200 bg-amber-50/80 text-amber-950'
-              : 'border-emerald-200 bg-emerald-50/80 text-emerald-950'
-          )}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+        {lastParseResult && (
+          <div
+            className={cn(
+              'rounded-xl border px-3.5 py-2.5 text-xs',
+              lastParseResult.provider === 'heuristic'
+                ? 'border-amber-200 bg-amber-50/90 text-amber-950'
+                : 'border-emerald-200 bg-emerald-50/90 text-emerald-950'
+            )}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold">
-                Notes structured via{' '}
+                Auto-filled via{' '}
                 {lastParseResult.provider === 'heuristic'
-                  ? 'Local Parser'
+                  ? 'Local Fallback Parser'
                   : `${lastParseResult.provider.toUpperCase()}${lastParseResult.modelUsed ? ` (${lastParseResult.modelUsed})` : ''}`}
               </span>
-              {lastParseResult.notice && (
-                <p className="mt-0.5 text-[11px] opacity-90">
-                  {lastParseResult.notice}
-                </p>
-              )}
+              <span className="font-medium opacity-90">
+                {[
+                  `${lastParseResult.findings.length} Findings`,
+                  `${lastParseResult.actionsTaken.length} Actions`,
+                  lastParseResult.followUpItems.length
+                    ? `${lastParseResult.followUpItems.length} Follow-Up`
+                    : '',
+                  lastParseResult.quoteItems.length
+                    ? `${lastParseResult.quoteItems.length} Quote`
+                    : '',
+                  lastParseResult.suggestedDurationMinutes
+                    ? `${lastParseResult.suggestedDurationMinutes}m`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
             </div>
-
-            {hasExtractableSuggestions && (
-              <button
-                id="btn-apply-parsed-suggestions"
-                type="button"
-                onClick={handleApplySuggestions}
-                disabled={suggestionsApplied}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white transition hover:bg-emerald-800 disabled:bg-emerald-600/70"
-              >
-                {suggestionsApplied ? (
-                  <>
-                    <Check className="h-3.5 w-3.5" />
-                    Applied to Form
-                  </>
-                ) : (
-                  <>
-                    <Wand2 className="h-3.5 w-3.5" />
-                    Apply{' '}
-                    {[
-                      lastParseResult.suggestedDurationMinutes
-                        ? `${lastParseResult.suggestedDurationMinutes}m`
-                        : '',
-                      lastParseResult.suggestedFollowUps.length
-                        ? `${lastParseResult.suggestedFollowUps.length} Follow-Up`
-                        : '',
-                      lastParseResult.suggestedQuoteItems.length
-                        ? `${lastParseResult.suggestedQuoteItems.length} Quote Item`
-                        : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </>
-                )}
-              </button>
+            {lastParseResult.notice && (
+              <p className="mt-1 text-[11px] opacity-90">
+                {lastParseResult.notice}
+              </p>
             )}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {/* Markdown Toolbar + Editor / Preview */}
-      {mode === 'edit' ? (
-        <div className="mt-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-xl border border-b-0 border-slate-300 bg-slate-50 px-2 py-1.5">
-            <div className="flex flex-wrap items-center gap-1">
+      {/* PART B: Auto-Filled Structured Service Report Sections (Editable + Preview) */}
+      <div className="space-y-3 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Structured Report Sections (Editable)
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Review or tweak any auto-filled section before copying or posting to ClickUp.
+            </p>
+          </div>
+
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1">
+            <button
+              id="btn-notes-mode-fields"
+              type="button"
+              onClick={() => setViewMode('fields')}
+              className={cn(
+                'inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition',
+                viewMode === 'fields'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              <LayoutList className="h-3.5 w-3.5" />
+              Fields
+            </button>
+            <button
+              id="btn-notes-mode-markdown"
+              type="button"
+              onClick={() => setViewMode('markdown')}
+              className={cn(
+                'inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition',
+                viewMode === 'markdown'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+              Markdown
+            </button>
+            <button
+              id="btn-notes-mode-preview"
+              type="button"
+              onClick={() => setViewMode('preview')}
+              className={cn(
+                'inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition',
+                viewMode === 'preview'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              Preview
+            </button>
+          </div>
+        </div>
+
+        {viewMode === 'fields' && (
+          <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/40 p-3.5">
+            <div>
+              <label
+                htmlFor="field-arrival-status"
+                className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500"
+              >
+                Arrival / Site Status
+              </label>
+              <input
+                id="field-arrival-status"
+                type="text"
+                value={currentDraft.arrivalStatus}
+                onChange={(e) =>
+                  updateDraftField({ arrivalStatus: e.target.value })
+                }
+                placeholder="Brief summary of site condition / issue upon arrival..."
+                className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="field-structured-findings"
+                className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500"
+              >
+                Key Findings &amp; Troubleshooting (one per line)
+              </label>
+              <textarea
+                id="field-structured-findings"
+                rows={3}
+                value={currentDraft.findings.join('\n')}
+                onChange={(e) =>
+                  updateDraftField({
+                    findings: e.target.value
+                      .split('\n')
+                      .map((l) => l.replace(/^\s*[-*•]\s*/, '')),
+                  })
+                }
+                placeholder="Diagnostic steps, symptoms, identified root causes..."
+                className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="field-structured-actions"
+                className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500"
+              >
+                Actions Taken (one per line — e.g., DSP / Audio: ...)
+              </label>
+              <textarea
+                id="field-structured-actions"
+                rows={3}
+                value={currentDraft.actionsTaken.join('\n')}
+                onChange={(e) =>
+                  updateDraftField({
+                    actionsTaken: e.target.value
+                      .split('\n')
+                      .map((l) => l.replace(/^\s*[-*•]\s*/, '')),
+                  })
+                }
+                placeholder="Physical mounting, replacements, wiring, DSP/control settings changed..."
+                className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="field-structured-handover"
+                className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500"
+              >
+                Testing, Verification &amp; Client Handover
+              </label>
+              <textarea
+                id="field-structured-handover"
+                rows={2}
+                value={currentDraft.testingAndHandover}
+                onChange={(e) =>
+                  updateDraftField({ testingAndHandover: e.target.value })
+                }
+                placeholder="Functional verification, communication tests, client walkthrough & operational sign-off..."
+                className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+            </div>
+          </div>
+        )}
+
+        {viewMode === 'markdown' && (
+          <div>
+            <div className="flex flex-wrap items-center gap-1 rounded-t-xl border border-b-0 border-slate-300 bg-slate-50 px-2 py-1.5">
               <button
                 type="button"
                 onClick={() =>
@@ -555,39 +579,33 @@ export function VoiceMarkdownEditor({
               </button>
             </div>
 
-            {!value.trim() && (
-              <button
-                id="btn-insert-demo-note"
-                type="button"
-                onClick={() => handleManualTextChange(DEMO_CANTONESE_NOTE)}
-                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-blue-300 hover:text-blue-700"
-              >
-                Sample Note
-              </button>
+            <textarea
+              ref={markdownRef}
+              id="field-service-notes"
+              rows={8}
+              value={summaryNotesMarkdown}
+              onChange={(e) => onMarkdownChange(e.target.value)}
+              placeholder="Structured Markdown will appear here after you tap 'Summarize & Fill Report'..."
+              className="w-full rounded-b-xl border border-slate-300 bg-white p-3.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+          </div>
+        )}
+
+        {viewMode === 'preview' && (
+          <div className="report-markdown min-h-[160px] rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+            {hasStructuredContent ? (
+              <ReactMarkdown>
+                {summaryNotesMarkdown ||
+                  buildStructuredDraftMarkdown(currentDraft)}
+              </ReactMarkdown>
+            ) : (
+              <p className="text-sm italic text-slate-400">
+                Tap &ldquo;Summarize &amp; Fill Report&rdquo; above to generate your structured service report preview.
+              </p>
             )}
           </div>
-
-          <textarea
-            ref={textareaRef}
-            id="field-service-notes"
-            rows={7}
-            value={value}
-            onChange={(e) => handleManualTextChange(e.target.value)}
-            placeholder="Tap 'Start Dictation' to speak naturally (Cantonese / Chinese / English), or type your site findings, actions taken, and handover notes here..."
-            className="w-full rounded-b-xl border border-slate-300 bg-white p-3.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-          />
-        </div>
-      ) : (
-        <div className="report-markdown mt-3 min-h-[180px] rounded-xl border border-slate-200 bg-slate-50/50 p-4">
-          {value.trim() ? (
-            <ReactMarkdown>{value}</ReactMarkdown>
-          ) : (
-            <p className="text-sm italic text-slate-400">
-              No service notes to preview yet.
-            </p>
-          )}
-        </div>
-      )}
+        )}
+      </div>
     </section>
   );
 }

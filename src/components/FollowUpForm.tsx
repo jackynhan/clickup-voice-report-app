@@ -60,6 +60,7 @@ function createNewFollowUp(): FollowUpItem {
     priority: 'medium',
     notes: '',
     linkedAttachmentIds: [],
+    source: 'manual',
   };
 }
 

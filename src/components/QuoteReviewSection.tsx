@@ -39,6 +39,7 @@ function createNewQuoteItem(): QuoteItem {
     proposalType: 'replacement',
     urgency: 'next_visit',
     engineeringNotes: '',
+    source: 'manual',
   };
 }
 

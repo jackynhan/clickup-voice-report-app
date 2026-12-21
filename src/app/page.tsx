@@ -27,15 +27,18 @@ import {
   loadDraftFromSession,
   saveDraftToSession,
 } from '@/services/historyStorageService';
-import { createEmptyReport } from '@/services/reportFormatter';
+import {
+  buildStructuredDraftMarkdown,
+  createEmptyReport,
+} from '@/services/reportFormatter';
 import type {
   ClickUpTask,
   FollowUpItem,
   QuoteItem,
   ServiceReport,
-  SuggestedFollowUp,
-  SuggestedQuoteItem,
+  StructuredReportDraft,
   UserProfile,
+  VoiceParseResponse,
 } from '@/types';
 
 type ActiveTab = 'tasks' | 'editor' | 'history';
@@ -104,6 +107,14 @@ function saveStoredActiveUserId(userId: string): void {
   } catch {
     // Ignore storage errors
   }
+}
+
+function isAiGeneratedFollowUp(item: FollowUpItem): boolean {
+  return item.source === 'ai' || item.id.startsWith('fu-ai-');
+}
+
+function isAiGeneratedQuoteItem(item: QuoteItem): boolean {
+  return item.source === 'ai' || item.id.startsWith('qt-ai-');
 }
 
 export default function HomePage() {
@@ -196,13 +207,19 @@ export default function HomePage() {
 
   // Merge server-configured status from API without re-adding deleted users or hardcoded extras
   useEffect(() => {
-    if (!usersHydrated || tasksState.loading || tasksState.technicians.length === 0) {
+    if (
+      !usersHydrated ||
+      tasksState.loading ||
+      tasksState.technicians.length === 0
+    ) {
       return;
     }
 
     setUsers((prev) => {
-      // If user had no saved list yet and server env configured technicians, seed from server while preserving Jacky's default ID
-      if (!hadLocalUserList && tasksState.technicians.some((t) => t.configured)) {
+      if (
+        !hadLocalUserList &&
+        tasksState.technicians.some((t) => t.configured)
+      ) {
         const prevMap = new Map(prev.map((u) => [u.id, u.clickupUserId]));
         const seeded: UserProfile[] = tasksState.technicians.map((t) => ({
           id: t.key,
@@ -216,7 +233,6 @@ export default function HomePage() {
         return seeded;
       }
 
-      // Otherwise only sync serverConfigured flags on existing matching keys
       const serverMap = new Map(
         tasksState.technicians.map((t) => [t.key, t.configured])
       );
@@ -231,7 +247,12 @@ export default function HomePage() {
       });
       return changed ? updated : prev;
     });
-  }, [usersHydrated, hadLocalUserList, tasksState.loading, tasksState.technicians]);
+  }, [
+    usersHydrated,
+    hadLocalUserList,
+    tasksState.loading,
+    tasksState.technicians,
+  ]);
 
   // Persist active working draft
   useEffect(() => {
@@ -291,7 +312,9 @@ export default function HomePage() {
         updatedAt: new Date().toISOString(),
       }));
 
-      showToast(`Added and switched to ${newUser.name} (ID: ${newUser.clickupUserId})`);
+      showToast(
+        `Added and switched to ${newUser.name} (ID: ${newUser.clickupUserId})`
+      );
     },
     [users, showToast]
   );
@@ -368,7 +391,9 @@ export default function HomePage() {
     );
     setReport(fresh);
     setActiveTab('editor');
-    showToast(`Loaded task for ${activeUser.name}: ${task.customId || task.name}`);
+    showToast(
+      `Loaded task for ${activeUser.name}: ${task.customId || task.name}`
+    );
   };
 
   const handleStartBlankReport = () => {
@@ -382,45 +407,120 @@ export default function HomePage() {
     showToast(`Started ad-hoc report for ${activeUser.name}`);
   };
 
-  const handleApplyParsedSuggestions = (payload: {
-    followUps: SuggestedFollowUp[];
-    quoteItems: SuggestedQuoteItem[];
-    durationMinutes: number | null;
-  }) => {
-    const newFollowUps: FollowUpItem[] = payload.followUps.map((f, idx) => ({
-      id: `fu-ai-${Date.now()}-${idx}`,
-      title: f.title,
-      completed: false,
-      assignee: f.assignee || report.technicianName || activeUser.name,
-      dueDate: '',
-      priority: f.priority || 'medium',
-      notes: f.notes || '',
-      linkedAttachmentIds: [],
-    }));
+  /**
+   * Idempotently auto-fills structured report fields, FollowUpForm, and QuoteReviewSection
+   * from Gemini's parsed JSON while preserving ALL manually added items and ALL uploaded
+   * photos, floor plans, schematics, and existing diagram links.
+   */
+  const handleAutoFillFromSummary = useCallback(
+    (parsed: VoiceParseResponse) => {
+      setReport((prev) => {
+        const nextStructuredDraft: StructuredReportDraft = {
+          arrivalStatus: parsed.arrivalStatus,
+          findings: parsed.findings,
+          actionsTaken: parsed.actionsTaken,
+          testingAndHandover: parsed.testingAndHandover,
+          equipmentSummary: parsed.equipmentSummary ?? [],
+        };
 
-    const newQuoteItems: QuoteItem[] = payload.quoteItems.map((q, idx) => ({
-      id: `qt-ai-${Date.now()}-${idx}`,
-      equipmentName: q.equipmentName,
-      modelOrSku: q.modelOrSku || '',
-      quantity: q.quantity || 1,
-      unit: q.unit || 'pcs',
-      proposalType: q.proposalType || 'replacement',
-      urgency: q.urgency || 'next_visit',
-      engineeringNotes: q.engineeringNotes || '',
-    }));
+        // Build clean body markdown from structured fields (follow-ups are rendered from report.followUps)
+        const nextBodyMarkdown =
+          buildStructuredDraftMarkdown(nextStructuredDraft);
 
-    setReport((prev) => ({
-      ...prev,
-      ...(payload.durationMinutes !== null
-        ? { workDurationMinutes: payload.durationMinutes }
-        : {}),
-      followUps: [...prev.followUps, ...newFollowUps],
-      quoteItems: [...prev.quoteItems, ...newQuoteItems],
-      updatedAt: new Date().toISOString(),
-    }));
+        // Preserve manually added follow-ups and any diagram links already attached to previous AI follow-ups
+        const manualFollowUps = prev.followUps.filter(
+          (item) => !isAiGeneratedFollowUp(item)
+        );
+        const prevAiFollowUps = prev.followUps.filter(isAiGeneratedFollowUp);
 
-    showToast('Applied parsed follow-ups, quote items, and work time');
-  };
+        const nextAiFollowUps: FollowUpItem[] = parsed.followUpItems.map(
+          (item, idx) => {
+            const matchedPrev =
+              prevAiFollowUps.find(
+                (p) =>
+                  p.title.trim().toLowerCase() ===
+                  item.title.trim().toLowerCase()
+              ) ?? prevAiFollowUps[idx];
+
+            return {
+              id: matchedPrev?.id ?? `fu-ai-${idx + 1}`,
+              title: item.title,
+              completed: matchedPrev?.completed ?? false,
+              assignee: item.assignee || matchedPrev?.assignee || '',
+              dueDate: matchedPrev?.dueDate ?? '',
+              priority: matchedPrev?.priority ?? 'medium',
+              notes: item.notes,
+              linkedAttachmentIds: matchedPrev?.linkedAttachmentIds ?? [],
+              source: 'ai',
+            };
+          }
+        );
+
+        // Preserve manually added quote items; idempotently refresh AI-extracted quote items
+        const manualQuoteItems = prev.quoteItems.filter(
+          (item) => !isAiGeneratedQuoteItem(item)
+        );
+        const prevAiQuoteItems = prev.quoteItems.filter(isAiGeneratedQuoteItem);
+
+        const nextAiQuoteItems: QuoteItem[] = parsed.quoteItems.map(
+          (q, idx) => {
+            const matchedPrev =
+              prevAiQuoteItems.find(
+                (p) =>
+                  p.equipmentName.trim().toLowerCase() ===
+                  q.item.trim().toLowerCase()
+              ) ?? prevAiQuoteItems[idx];
+
+            return {
+              id: matchedPrev?.id ?? `qt-ai-${idx + 1}`,
+              equipmentName: q.item,
+              modelOrSku: matchedPrev?.modelOrSku ?? '',
+              quantity: q.qty,
+              unit: matchedPrev?.unit ?? 'pcs',
+              proposalType: matchedPrev?.proposalType ?? 'upgrade',
+              urgency: matchedPrev?.urgency ?? 'next_visit',
+              engineeringNotes: q.notes,
+              source: 'ai',
+            };
+          }
+        );
+
+        const nextFollowUps = [...manualFollowUps, ...nextAiFollowUps];
+        const nextQuoteItems = [...manualQuoteItems, ...nextAiQuoteItems];
+
+        return {
+          ...prev,
+          structuredDraft: nextStructuredDraft,
+          summaryNotesMarkdown: nextBodyMarkdown,
+          ...(parsed.suggestedDurationMinutes !== null
+            ? { workDurationMinutes: parsed.suggestedDurationMinutes }
+            : {}),
+          ...(nextFollowUps.length > 0 && prev.serviceStatus === 'completed'
+            ? { serviceStatus: 'follow_up_required' }
+            : {}),
+          followUps: nextFollowUps,
+          quoteItems: nextQuoteItems,
+          // Explicitly preserve prev.photos (on-site photos, floor plans, schematics) untouched!
+          photos: prev.photos,
+          updatedAt: new Date().toISOString(),
+        };
+      });
+
+      const counts = [
+        `${parsed.findings.length} findings`,
+        `${parsed.actionsTaken.length} actions`,
+        parsed.followUpItems.length > 0
+          ? `${parsed.followUpItems.length} follow-up`
+          : '',
+        parsed.quoteItems.length > 0 ? `${parsed.quoteItems.length} quote` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      showToast(`Auto-filled report sections (${counts})`);
+    },
+    [showToast]
+  );
 
   const handleSaveCurrentReport = async (target: ServiceReport) => {
     const saved = await historyState.saveToHistory(target);
@@ -454,7 +554,6 @@ export default function HomePage() {
     [report.photos]
   );
 
-  // Merge persisted user names and historical report authors for History filter
   const historyTechnicianOptions = useMemo(() => {
     const set = new Set<string>();
     users.forEach((u) => set.add(u.name));
@@ -464,6 +563,7 @@ export default function HomePage() {
 
   const hasDraftContent = Boolean(
     report.taskTitle.trim() ||
+      report.rawTranscript?.trim() ||
       report.summaryNotesMarkdown.trim() ||
       report.photos.length > 0
   );
@@ -570,7 +670,7 @@ export default function HomePage() {
                 className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-800 active:scale-[0.98]"
               >
                 <ClipboardCheck className="h-4 w-4" />
-                <span className="hidden sm:inline">Preview & Copy</span>
+                <span className="hidden sm:inline">Preview &amp; Copy</span>
                 <span className="sm:hidden">Copy</span>
               </button>
             )}
@@ -603,8 +703,9 @@ export default function HomePage() {
             <InputConfirmationCard report={report} onChange={updateReport} />
 
             <VoiceMarkdownEditor
-              value={report.summaryNotesMarkdown}
-              rawTranscript={report.rawTranscript}
+              rawTranscript={report.rawTranscript || ''}
+              summaryNotesMarkdown={report.summaryNotesMarkdown}
+              structuredDraft={report.structuredDraft}
               taskContext={{
                 taskTitle: report.taskTitle,
                 clientName: report.clientName,
@@ -616,13 +717,17 @@ export default function HomePage() {
                 endTime: report.endTime,
                 serviceStatus: report.serviceStatus,
               }}
-              onChange={(summaryNotesMarkdown) =>
-                updateReport({ summaryNotesMarkdown })
-              }
-              onRawTranscriptUpdate={(rawTranscript) =>
+              onRawTranscriptChange={(rawTranscript) =>
                 updateReport({ rawTranscript })
               }
-              onApplyParsedSuggestions={handleApplyParsedSuggestions}
+              onMarkdownChange={(summaryNotesMarkdown) =>
+                updateReport({ summaryNotesMarkdown })
+              }
+              onStructuredDraftChange={(
+                structuredDraft,
+                summaryNotesMarkdown
+              ) => updateReport({ structuredDraft, summaryNotesMarkdown })}
+              onAutoFillFromSummary={handleAutoFillFromSummary}
             />
 
             <PhotoPreviewGrid
@@ -650,10 +755,10 @@ export default function HomePage() {
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <p className="text-sm font-bold text-slate-900">
-                    Finish & Copy Service Report
+                    Finish, Copy &amp; Post Service Report
                   </p>
                   <p className="text-xs text-slate-500">
-                    Generates strict Markdown & Plain Text for ClickUp, Teams, or Email and saves locally to Service History.
+                    Generates strict Markdown &amp; Plain Text for ClickUp Activity, Teams, or Email and saves locally to Service History.
                   </p>
                 </div>
 
@@ -675,7 +780,7 @@ export default function HomePage() {
                     className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 text-sm font-bold text-white shadow-xs transition hover:bg-blue-800 active:scale-[0.98]"
                   >
                     <Sparkles className="h-4 w-4" />
-                    <span>Preview & Copy Report</span>
+                    <span>Preview, Copy &amp; Post</span>
                   </button>
                 </div>
               </div>
