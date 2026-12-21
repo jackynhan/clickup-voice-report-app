@@ -28,7 +28,8 @@ export interface UseAssignedClickUpTasksReturn {
 }
 
 export function useAssignedClickUpTasks(
-  technicianKey: string
+  technicianKey: string,
+  userIdOverride?: string
 ): UseAssignedClickUpTasksReturn {
   const [tasks, setTasks] = useState<ClickUpTask[]>([]);
   const [source, setSource] = useState<'clickup' | 'mock' | 'unconfigured'>(
@@ -59,6 +60,9 @@ export function useAssignedClickUpTasks(
       const params = new URLSearchParams();
       if (technicianKey.trim()) {
         params.set('technician', technicianKey.trim().toLowerCase());
+      }
+      if (userIdOverride?.trim()) {
+        params.set('userId', userIdOverride.trim());
       }
 
       const url = `/api/clickup/assigned-tasks${params.toString() ? `?${params.toString()}` : ''}`;
@@ -101,7 +105,7 @@ export function useAssignedClickUpTasks(
         setLoading(false);
       }
     }
-  }, [technicianKey]);
+  }, [technicianKey, userIdOverride]);
 
   useEffect(() => {
     void refresh();

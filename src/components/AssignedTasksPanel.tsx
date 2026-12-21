@@ -10,34 +10,25 @@ import {
   ExternalLink,
   FolderKanban,
   Info,
-  Lock,
   MapPin,
   Plus,
   RefreshCw,
   Search,
   Settings2,
   User,
-  Users,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
-import type {
-  ClickUpTask,
-  PublicTechnicianOption,
-  TaskPriority,
-} from '@/types';
+import type { ClickUpTask, TaskPriority } from '@/types';
 
 interface AssignedTasksPanelProps {
   tasks: ClickUpTask[];
   source: 'clickup' | 'mock' | 'unconfigured';
-  technicians: PublicTechnicianOption[];
-  selectedTechnicianKey: string;
-  selectedTechnician: PublicTechnicianOption | null;
+  activeTechnicianName: string;
   configurationRequired: boolean;
   notice: string | null;
   loading: boolean;
   error: string | null;
   selectedTaskId: string | null;
-  onSelectTechnician: (techKey: string) => void;
   onRefresh: () => void;
   onSelectTask: (task: ClickUpTask) => void;
   onStartBlankReport: () => void;
@@ -76,25 +67,17 @@ function formatDueDate(iso: string | null): string {
 export function AssignedTasksPanel({
   tasks,
   source,
-  technicians,
-  selectedTechnicianKey,
-  selectedTechnician,
+  activeTechnicianName,
   configurationRequired,
   notice,
   loading,
   error,
   selectedTaskId,
-  onSelectTechnician,
   onRefresh,
   onSelectTask,
   onStartBlankReport,
 }: AssignedTasksPanelProps) {
   const [search, setSearch] = useState('');
-
-  const activeName =
-    selectedTechnician?.name ||
-    technicians.find((t) => t.key === selectedTechnicianKey)?.name ||
-    'Technician';
 
   const filteredTasks = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -135,7 +118,7 @@ export function AssignedTasksPanel({
           };
 
   return (
-    <section aria-labelledby="assigned-tasks-heading" className="space-y-4">
+    <section aria-labelledby="assigned-tasks-heading" className="space-y-3.5">
       {/* Header row */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -156,7 +139,11 @@ export function AssignedTasksPanel({
             </span>
           </div>
           <p className="mt-0.5 text-sm text-slate-600">
-            Strictly scoped to one technician at a time (read-only; never shows unassigned or other technicians&apos; tasks).
+            Showing tasks assigned to{' '}
+            <span className="font-semibold text-slate-800">
+              {activeTechnicianName}
+            </span>{' '}
+            (read-only; switch or edit user in the top-right menu).
           </p>
         </div>
 
@@ -182,62 +169,6 @@ export function AssignedTasksPanel({
             <span>Ad-Hoc Visit</span>
           </button>
         </div>
-      </div>
-
-      {/* Technician Selector Card */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Users className="h-4 w-4 text-blue-700" />
-            <span className="text-xs font-bold uppercase tracking-wide text-slate-700">
-              Active Technician
-            </span>
-          </div>
-          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
-            <Lock className="h-3 w-3 text-slate-400" />
-            Scoped to {activeName} · Auto-fills Prepared By
-          </span>
-        </div>
-
-        {technicians.length > 0 ? (
-          <div
-            role="radiogroup"
-            aria-label="Select technician"
-            className="mt-2.5 flex flex-wrap gap-2"
-          >
-            {technicians.map((tech) => {
-              const active = tech.key === selectedTechnicianKey;
-              return (
-                <button
-                  key={tech.key}
-                  id={`btn-tech-${tech.key}`}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  onClick={() => onSelectTechnician(tech.key)}
-                  className={cn(
-                    'inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-4 text-sm font-semibold transition active:scale-[0.98]',
-                    active
-                      ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
-                      : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-slate-300 hover:bg-white'
-                  )}
-                >
-                  <User
-                    className={cn(
-                      'h-4 w-4',
-                      active ? 'text-blue-100' : 'text-slate-400'
-                    )}
-                  />
-                  <span>{tech.name}</span>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="mt-2 text-xs text-red-700">
-            No technicians found in server configuration.
-          </p>
-        )}
       </div>
 
       {/* Mode / Configuration / API notice */}
@@ -274,7 +205,7 @@ export function AssignedTasksPanel({
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder={`Search ${activeName}'s tasks by title, client, site, or ID...`}
+          placeholder={`Search ${activeTechnicianName}'s tasks by title, client, site, or ID...`}
           className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 shadow-xs transition focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
         />
       </div>
@@ -300,17 +231,17 @@ export function AssignedTasksPanel({
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center">
           <p className="text-sm font-semibold text-slate-800">
             {configurationRequired || source === 'unconfigured'
-              ? `ClickUp mapping required for ${activeName}`
+              ? `ClickUp User ID required for ${activeTechnicianName}`
               : search.trim()
                 ? `No matching tasks for "${search.trim()}"`
-                : `No open tasks assigned to ${activeName}`}
+                : `No open tasks assigned to ${activeTechnicianName}`}
           </p>
           <p className="mt-1.5 text-xs text-slate-500">
             {configurationRequired || source === 'unconfigured'
-              ? 'Workspace-wide and unassigned tasks are intentionally hidden. Configure CLICKUP_TECHNICIAN_MAP_JSON on the server, or start an Ad-Hoc Visit report.'
+              ? 'Workspace-wide and unassigned tasks are intentionally hidden. Open the top-right user menu to set your ClickUp User ID, or tap Ad-Hoc Visit.'
               : search.trim()
                 ? 'Try clearing your search filter or start a blank ad-hoc service report.'
-                : 'Switch technician above or tap Ad-Hoc Visit to create a report manually.'}
+                : 'Switch user in the top-right menu or tap Ad-Hoc Visit to create a report manually.'}
           </p>
         </div>
       ) : (

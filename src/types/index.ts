@@ -25,6 +25,11 @@ export interface PublicTechnicianOption {
   configured: boolean;
 }
 
+export interface LocalTechnicianOverride {
+  name: string;
+  clickupUserId: string;
+}
+
 export interface ClickUpTasksResponse {
   tasks: ClickUpTask[];
   source: 'clickup' | 'mock' | 'unconfigured';

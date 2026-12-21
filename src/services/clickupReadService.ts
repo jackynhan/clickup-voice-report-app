@@ -300,13 +300,15 @@ function isTaskStrictlyAssignedToTechnician(
 
 export interface FetchAssignedTasksOptions {
   technicianKey?: string;
+  userIdOverride?: string;
   search?: string;
 }
 
 export async function fetchAssignedClickUpTasks(
   options: FetchAssignedTasksOptions = {}
 ): Promise<ClickUpTasksResponse> {
-  const { technicianKey, search } = options;
+  const { technicianKey, userIdOverride, search } = options;
+  const cleanUserIdOverride = userIdOverride?.trim() || '';
   const rosterState = loadServerTechnicianRoster();
   const publicTechnicians = rosterState.roster.map(toPublicTechnicianOption);
 
@@ -317,7 +319,7 @@ export async function fetchAssignedClickUpTasks(
   const fetchedAt = new Date().toISOString();
 
   // Invalid CLICKUP_TECHNICIAN_MAP_JSON -> never fall back to workspace-wide tasks
-  if (rosterState.parseError) {
+  if (rosterState.parseError && !cleanUserIdOverride) {
     return {
       tasks: [],
       source: 'unconfigured',
@@ -330,8 +332,8 @@ export async function fetchAssignedClickUpTasks(
     };
   }
 
-  // Empty roster when CLICKUP_TECHNICIAN_MAP_JSON="{}" -> strict empty state
-  if (rosterState.roster.length === 0) {
+  // Empty roster when CLICKUP_TECHNICIAN_MAP_JSON="{}" -> strict empty state unless explicit userId override supplied
+  if (rosterState.roster.length === 0 && !cleanUserIdOverride) {
     return {
       tasks: [],
       source: 'unconfigured',
@@ -341,12 +343,12 @@ export async function fetchAssignedClickUpTasks(
       configurationRequired: true,
       fetchedAt,
       notice:
-        'CLICKUP_TECHNICIAN_MAP_JSON is empty. Add technician entries (e.g., jacky, max, warren) to view assigned tasks.',
+        'CLICKUP_TECHNICIAN_MAP_JSON is empty. Add technician entries or edit your ClickUp User ID in the top-right user menu.',
     };
   }
 
   const matchedTech = rosterState.roster.find((t) => t.key === requestedKey);
-  if (!matchedTech) {
+  if (!matchedTech && !cleanUserIdOverride) {
     return {
       tasks: [],
       source: 'unconfigured',
@@ -355,11 +357,23 @@ export async function fetchAssignedClickUpTasks(
       defaultTechnicianKey: rosterState.defaultKey,
       configurationRequired: true,
       fetchedAt,
-      notice: `Technician "${requestedKey}" is not in the configured technician roster. Select a configured technician to view assigned tasks.`,
+      notice: `Technician "${requestedKey}" is not in the configured technician roster. Select a configured technician or set a ClickUp User ID in the top-right menu.`,
     };
   }
 
-  const selectedPublic = toPublicTechnicianOption(matchedTech);
+  const effectiveTech: ServerTechnicianRecord = matchedTech
+    ? {
+        ...matchedTech,
+        clickupUserId: cleanUserIdOverride || matchedTech.clickupUserId,
+      }
+    : {
+        key: requestedKey,
+        name:
+          requestedKey.charAt(0).toUpperCase() + requestedKey.slice(1),
+        clickupUserId: cleanUserIdOverride,
+      };
+
+  const selectedPublic = toPublicTechnicianOption(effectiveTech);
 
   const filterBySearch = (tasks: ClickUpTask[]): ClickUpTask[] => {
     const query = search?.trim().toLowerCase();
@@ -392,7 +406,7 @@ export async function fetchAssignedClickUpTasks(
   if (!apiToken || !teamId) {
     // If CLICKUP_TECHNICIAN_MAP_JSON was explicitly configured but this technician lacks a user ID,
     // strictly return empty list with a configuration notice.
-    if (rosterState.configuredViaEnv && !matchedTech.clickupUserId) {
+    if (rosterState.configuredViaEnv && !effectiveTech.clickupUserId) {
       return {
         tasks: [],
         source: 'unconfigured',
@@ -401,11 +415,11 @@ export async function fetchAssignedClickUpTasks(
         defaultTechnicianKey: rosterState.defaultKey,
         configurationRequired: true,
         fetchedAt,
-        notice: `No ClickUp user ID is configured for ${matchedTech.name} ("${matchedTech.key}") in CLICKUP_TECHNICIAN_MAP_JSON. Add a valid clickupUserId plus CLICKUP_API_KEY and CLICKUP_TEAM_ID.`,
+        notice: `No ClickUp User ID is configured for ${effectiveTech.name}. Edit your ClickUp User ID in the top-right user menu or configure server env variables.`,
       };
     }
 
-    const demoTasks = filterBySearch(buildScopedMockTasks(matchedTech.key));
+    const demoTasks = filterBySearch(buildScopedMockTasks(effectiveTech.key));
     return {
       tasks: demoTasks,
       source: 'mock',
@@ -415,14 +429,14 @@ export async function fetchAssignedClickUpTasks(
       fetchedAt,
       notice:
         demoTasks.length > 0
-          ? `Demo mode (${matchedTech.name}'s scoped sample tasks): configure CLICKUP_API_KEY (or CLICKUP_API_TOKEN), CLICKUP_TEAM_ID, and CLICKUP_TECHNICIAN_MAP_JSON in Vercel for live ClickUp tasks.`
-          : `No demo tasks assigned to ${matchedTech.name}. Configure CLICKUP_API_KEY, CLICKUP_TEAM_ID, and CLICKUP_TECHNICIAN_MAP_JSON for live ClickUp tasks.`,
+          ? `Demo mode (${effectiveTech.name}'s scoped sample tasks): configure CLICKUP_API_KEY (or CLICKUP_API_TOKEN) and CLICKUP_TEAM_ID in Vercel for live ClickUp tasks.`
+          : `No demo tasks assigned to ${effectiveTech.name}. Configure CLICKUP_API_KEY and CLICKUP_TEAM_ID for live ClickUp tasks.`,
     };
   }
 
   // Case 2: Live ClickUp credentials ARE configured, but technician mapping is missing or empty
   // STRICT RULE: Never query ClickUp without assignees[] or fall back to workspace-wide/unassigned tasks!
-  if (!matchedTech.clickupUserId) {
+  if (!effectiveTech.clickupUserId) {
     return {
       tasks: [],
       source: 'unconfigured',
@@ -431,7 +445,7 @@ export async function fetchAssignedClickUpTasks(
       defaultTechnicianKey: rosterState.defaultKey,
       configurationRequired: true,
       fetchedAt,
-      notice: `ClickUp user ID mapping is missing for ${matchedTech.name} ("${matchedTech.key}"). Configure CLICKUP_TECHNICIAN_MAP_JSON on the server to load ${matchedTech.name}'s assigned tasks (workspace-wide and unassigned tasks are intentionally blocked).`,
+      notice: `ClickUp User ID is missing for ${effectiveTech.name}. Open the top-right user menu to edit your ClickUp User ID, or configure the server technician roster (workspace-wide and unassigned tasks are intentionally blocked).`,
     };
   }
 
@@ -441,7 +455,7 @@ export async function fetchAssignedClickUpTasks(
     subtasks: 'true',
     order_by: 'due_date',
   });
-  params.append('assignees[]', matchedTech.clickupUserId);
+  params.append('assignees[]', effectiveTech.clickupUserId);
 
   try {
     const response = await fetch(
@@ -466,7 +480,7 @@ export async function fetchAssignedClickUpTasks(
         technicians: publicTechnicians,
         defaultTechnicianKey: rosterState.defaultKey,
         fetchedAt,
-        notice: `ClickUp API returned HTTP ${response.status}${errorText ? ` (${errorText.slice(0, 120)})` : ''}. Verify CLICKUP_API_KEY, CLICKUP_TEAM_ID, and ${matchedTech.name}'s clickupUserId.`,
+        notice: `ClickUp API returned HTTP ${response.status}${errorText ? ` (${errorText.slice(0, 120)})` : ''}. Verify CLICKUP_API_KEY, CLICKUP_TEAM_ID, and ${effectiveTech.name}'s ClickUp User ID.`,
       };
     }
 
@@ -474,7 +488,7 @@ export async function fetchAssignedClickUpTasks(
 
     // Strict server-side post-filter on raw task.assignees
     const strictlyAssignedRaw = (payload.tasks ?? []).filter((rawTask) =>
-      isTaskStrictlyAssignedToTechnician(rawTask, matchedTech)
+      isTaskStrictlyAssignedToTechnician(rawTask, effectiveTech)
     );
 
     const mapped = strictlyAssignedRaw.map(mapRawTask);
@@ -489,7 +503,7 @@ export async function fetchAssignedClickUpTasks(
       fetchedAt,
       ...(filtered.length === 0
         ? {
-            notice: `No open ClickUp tasks currently assigned to ${matchedTech.name}.`,
+            notice: `No open ClickUp tasks currently assigned to ${effectiveTech.name}.`,
           }
         : {}),
     };
