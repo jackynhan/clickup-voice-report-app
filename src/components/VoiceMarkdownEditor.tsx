@@ -51,7 +51,7 @@ interface VoiceMarkdownEditorProps {
 }
 
 const SAMPLE_WHOLE_STORY =
-  'Arrived at the 18th Floor Boardroom and worked on site for about 1.5 hours. Upon arrival, the client reported noticeable far-end echo during Microsoft Teams meetings and intermittent 2-second black screens when connecting laptops via the table USB-C cable. Inspected the Q-SYS DSP configuration and HDMI matrix, finding that the Q-SYS AEC reference routing was misconfigured and the under-table USB-C connector was loose, causing intermittent signal drops. Reconfigured the Q-SYS AEC reference routing, re-seated and strain-relieved the under-table USB-C connection, and ran two test Microsoft Teams calls with client IT confirming echo was eliminated and video remained stable. Completed operational handover with the client. For follow-up, ask Daniel to schedule a return visit to re-pull the under-table cabling and update the system schematic. Also recommend quoting 1 replacement 3m active USB-C cable and 1 Shure MXA920 ceiling array microphone upgrade.';
+  'On December 21, 2026 from 2:00 PM to 3:30 PM, arrived at the 18th Floor Boardroom where the client reported noticeable far-end echo during Microsoft Teams meetings and intermittent 2-second black screens when connecting laptops via the table USB-C cable. Inspected the Q-SYS DSP configuration and HDMI matrix, finding that the Q-SYS AEC reference routing was misconfigured and the under-table USB-C connector was loose, causing intermittent signal drops. Reconfigured the Q-SYS AEC reference routing, re-seated and strain-relieved the under-table USB-C connection, and ran two test Microsoft Teams calls with client IT confirming echo was eliminated and video remained stable. Completed operational handover with the client. For follow-up, ask Daniel to schedule a return visit to re-pull the under-table cabling and update the system schematic. Also recommend quoting 1 replacement 3m active USB-C cable and 1 Shure MXA920 ceiling array microphone upgrade.';
 
 function formatTimer(seconds: number): string {
   const m = String(Math.floor(seconds / 60)).padStart(2, '0');
@@ -146,7 +146,6 @@ export function VoiceMarkdownEditor({
   };
 
   const currentDraft: StructuredReportDraft = structuredDraft ?? {
-    arrivalStatus: '',
     findings: [],
     actionsTaken: [],
     testingAndHandover: '',
@@ -199,7 +198,6 @@ export function VoiceMarkdownEditor({
 
   const hasStructuredContent = Boolean(
     summaryNotesMarkdown.trim() ||
-      currentDraft.arrivalStatus.trim() ||
       currentDraft.findings.length > 0 ||
       currentDraft.actionsTaken.length > 0 ||
       currentDraft.testingAndHandover.trim()
@@ -359,6 +357,12 @@ export function VoiceMarkdownEditor({
               </span>
               <span className="font-medium opacity-90">
                 {[
+                  lastParseResult.serviceDate || '',
+                  lastParseResult.startTime || lastParseResult.endTime
+                    ? [lastParseResult.startTime, lastParseResult.endTime]
+                        .filter(Boolean)
+                        .join(' - ')
+                    : '',
                   `${lastParseResult.findings.length} Findings`,
                   `${lastParseResult.actionsTaken.length} Actions`,
                   lastParseResult.followUpItems.length
@@ -446,25 +450,6 @@ export function VoiceMarkdownEditor({
           <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/40 p-3.5">
             <div>
               <label
-                htmlFor="field-arrival-status"
-                className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500"
-              >
-                Arrival / Site Status
-              </label>
-              <input
-                id="field-arrival-status"
-                type="text"
-                value={currentDraft.arrivalStatus}
-                onChange={(e) =>
-                  updateDraftField({ arrivalStatus: e.target.value })
-                }
-                placeholder="Brief summary of site condition / issue upon arrival..."
-                className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              />
-            </div>
-
-            <div>
-              <label
                 htmlFor="field-structured-findings"
                 className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500"
               >
@@ -472,7 +457,7 @@ export function VoiceMarkdownEditor({
               </label>
               <textarea
                 id="field-structured-findings"
-                rows={3}
+                rows={4}
                 value={currentDraft.findings.join('\n')}
                 onChange={(e) =>
                   updateDraftField({
@@ -481,7 +466,7 @@ export function VoiceMarkdownEditor({
                       .map((l) => l.replace(/^\s*[-*•]\s*/, '')),
                   })
                 }
-                placeholder="Diagnostic steps, symptoms, identified root causes..."
+                placeholder="Arrival/site condition, diagnostic steps, client-reported symptoms, identified root causes..."
                 className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
               />
             </div>

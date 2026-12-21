@@ -65,6 +65,7 @@ export async function POST(request: NextRequest) {
     )
       ? report.uploadedClickUpAttachmentIds
       : undefined,
+    clickUpStatusUpdatedTo: report.clickUpStatusUpdatedTo,
     createdAt: report.createdAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };

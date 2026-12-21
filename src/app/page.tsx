@@ -29,7 +29,9 @@ import {
 } from '@/services/historyStorageService';
 import {
   buildStructuredDraftMarkdown,
+  calculateDurationMinutes,
   createEmptyReport,
+  to24HourTime,
 } from '@/services/reportFormatter';
 import type {
   ClickUpTask,
@@ -416,7 +418,6 @@ export default function HomePage() {
     (parsed: VoiceParseResponse) => {
       setReport((prev) => {
         const nextStructuredDraft: StructuredReportDraft = {
-          arrivalStatus: parsed.arrivalStatus,
           findings: parsed.findings,
           actionsTaken: parsed.actionsTaken,
           testingAndHandover: parsed.testingAndHandover,
@@ -488,13 +489,34 @@ export default function HomePage() {
         const nextFollowUps = [...manualFollowUps, ...nextAiFollowUps];
         const nextQuoteItems = [...manualQuoteItems, ...nextAiQuoteItems];
 
+        const extractedStart24 = parsed.startTime
+          ? to24HourTime(parsed.startTime)
+          : '';
+        const extractedEnd24 = parsed.endTime
+          ? to24HourTime(parsed.endTime)
+          : '';
+        const nextStartTime = extractedStart24 || prev.startTime;
+        const nextEndTime = extractedEnd24 || prev.endTime;
+
+        const computedDuration =
+          extractedStart24 && extractedEnd24
+            ? calculateDurationMinutes(nextStartTime, nextEndTime)
+            : null;
+        const nextDuration =
+          computedDuration !== null && computedDuration > 0
+            ? computedDuration
+            : parsed.suggestedDurationMinutes !== null
+              ? parsed.suggestedDurationMinutes
+              : prev.workDurationMinutes;
+
         return {
           ...prev,
+          ...(parsed.serviceDate ? { serviceDate: parsed.serviceDate } : {}),
+          ...(extractedStart24 ? { startTime: nextStartTime } : {}),
+          ...(extractedEnd24 ? { endTime: nextEndTime } : {}),
+          workDurationMinutes: nextDuration,
           structuredDraft: nextStructuredDraft,
           summaryNotesMarkdown: nextBodyMarkdown,
-          ...(parsed.suggestedDurationMinutes !== null
-            ? { workDurationMinutes: parsed.suggestedDurationMinutes }
-            : {}),
           ...(nextFollowUps.length > 0 && prev.serviceStatus === 'completed'
             ? { serviceStatus: 'follow_up_required' }
             : {}),
@@ -507,6 +529,10 @@ export default function HomePage() {
       });
 
       const counts = [
+        parsed.serviceDate ? parsed.serviceDate : '',
+        parsed.startTime || parsed.endTime
+          ? [parsed.startTime, parsed.endTime].filter(Boolean).join(' - ')
+          : '',
         `${parsed.findings.length} findings`,
         `${parsed.actionsTaken.length} actions`,
         parsed.followUpItems.length > 0
@@ -882,7 +908,14 @@ export default function HomePage() {
             setReport(saved);
           }
           setPreviewModalReport(saved);
-          showToast('Posted to ClickUp Task Activity');
+          if (saved.clickUpStatusUpdatedTo) {
+            void tasksState.refresh();
+            showToast(
+              `Posted to ClickUp & status updated to ${saved.clickUpStatusUpdatedTo.toUpperCase()}`
+            );
+          } else {
+            showToast('Posted to ClickUp Task Activity');
+          }
         }}
       />
 

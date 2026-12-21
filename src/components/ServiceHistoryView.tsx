@@ -267,13 +267,13 @@ export function ServiceHistoryView({
                     </span>
                     {report.postedToClickUpAt && (
                       <span
-                        title={`Posted to ClickUp Task Activity on ${new Date(report.postedToClickUpAt).toLocaleString()}${report.uploadedClickUpAttachmentIds?.length ? ` (${report.uploadedClickUpAttachmentIds.length} attachments uploaded)` : ''}`}
+                        title={`Posted to ClickUp Task Activity on ${new Date(report.postedToClickUpAt).toLocaleString()}${report.clickUpStatusUpdatedTo ? ` · Status: ${report.clickUpStatusUpdatedTo.toUpperCase()}` : ''}${report.uploadedClickUpAttachmentIds?.length ? ` · ${report.uploadedClickUpAttachmentIds.length} attachments uploaded` : ''}`}
                         className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700"
                       >
                         <CheckSquare className="h-3 w-3" />
                         Posted to ClickUp
-                        {report.uploadedClickUpAttachmentIds?.length
-                          ? ` (${report.uploadedClickUpAttachmentIds.length})`
+                        {report.clickUpStatusUpdatedTo
+                          ? ` · ${report.clickUpStatusUpdatedTo.toUpperCase()}`
                           : ''}
                       </span>
                     )}

@@ -122,7 +122,6 @@ export type ServiceStatus =
   | 'monitoring';
 
 export interface StructuredReportDraft {
-  arrivalStatus: string;
   findings: string[];
   actionsTaken: string[];
   testingAndHandover: string;
@@ -140,8 +139,8 @@ export interface ServiceReport {
   siteLocation: string;
   technicianName: string;
   serviceDate: string; // YYYY-MM-DD
-  startTime: string; // HH:mm
-  endTime: string; // HH:mm
+  startTime: string; // HH:mm (24h for HTML time input; formatted as 12-hour h:mm AM/PM in reports)
+  endTime: string; // HH:mm (24h for HTML time input; formatted as 12-hour h:mm AM/PM in reports)
   workDurationMinutes: number;
   serviceStatus: ServiceStatus;
   summaryNotesMarkdown: string;
@@ -154,6 +153,7 @@ export interface ServiceReport {
   quoteHandoffSummary: string;
   postedToClickUpAt?: string;
   uploadedClickUpAttachmentIds?: string[];
+  clickUpStatusUpdatedTo?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -195,7 +195,9 @@ export interface ParsedQuoteItem {
 export interface VoiceParseResponse {
   provider: 'gemini' | 'openai' | 'heuristic';
   modelUsed?: string;
-  arrivalStatus: string;
+  serviceDate: string | null;
+  startTime: string | null; // 12-hour format e.g. "2:00 PM"
+  endTime: string | null; // 12-hour format e.g. "3:30 PM"
   findings: string[];
   actionsTaken: string[];
   testingAndHandover: string;

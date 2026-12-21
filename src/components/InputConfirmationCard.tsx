@@ -14,6 +14,8 @@ import { cn } from '@/lib/cn';
 import {
   calculateDurationMinutes,
   formatDuration,
+  to12HourTime,
+  to24HourTime,
 } from '@/services/reportFormatter';
 import type { ServiceReport, ServiceStatus } from '@/types';
 
@@ -243,7 +245,7 @@ export function InputConfirmationCard({
             <input
               id="field-start-time"
               type="time"
-              value={report.startTime}
+              value={to24HourTime(report.startTime)}
               onChange={(e) => handleTimeChange('startTime', e.target.value)}
               className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             />
@@ -259,7 +261,7 @@ export function InputConfirmationCard({
             <input
               id="field-end-time"
               type="time"
-              value={report.endTime}
+              value={to24HourTime(report.endTime)}
               onChange={(e) => handleTimeChange('endTime', e.target.value)}
               className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             />
@@ -274,6 +276,16 @@ export function InputConfirmationCard({
               <span className="text-xs font-semibold uppercase tracking-wide text-slate-600">
                 Work Time Tracked
               </span>
+              {(report.startTime || report.endTime) && (
+                <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 border border-slate-200">
+                  {[
+                    report.startTime ? to12HourTime(report.startTime) : '',
+                    report.endTime ? to12HourTime(report.endTime) : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' - ')}
+                </span>
+              )}
             </div>
             <span className="font-mono-code text-base font-bold tabular-nums text-blue-800">
               {formatDuration(report.workDurationMinutes)}

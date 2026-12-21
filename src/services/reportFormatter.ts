@@ -18,7 +18,6 @@ export interface FormatReportOptions {
 }
 
 export interface StrictReportSectionsInput {
-  arrivalStatus?: string;
   equipmentSummary?: string[];
   findings: string[];
   actionsTaken: string[];
@@ -36,17 +35,71 @@ export function formatDuration(minutes: number): string {
   return `${hours}h ${mins}m (${safeMinutes}m)`;
 }
 
+function parseTimeToParts(value: string): { hours24: number; minutes: number } | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  // Match 12-hour format like "2:00 PM", "2pm", "11:30 am"
+  const twelveMatch = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/i.exec(trimmed);
+  if (twelveMatch) {
+    let h = Number(twelveMatch[1]);
+    const m = twelveMatch[2] ? Number(twelveMatch[2]) : 0;
+    const period = (twelveMatch[3] ?? '').toUpperCase();
+    if (Number.isNaN(h) || Number.isNaN(m) || h < 1 || h > 12 || m < 0 || m > 59) {
+      return null;
+    }
+    if (period === 'AM') {
+      h = h === 12 ? 0 : h;
+    } else {
+      h = h === 12 ? 12 : h + 12;
+    }
+    return { hours24: h, minutes: m };
+  }
+
+  // Match 24-hour format like "14:00", "09:30"
+  const twentyFourMatch = /^(\d{1,2}):(\d{2})$/.exec(trimmed);
+  if (twentyFourMatch) {
+    const h = Number(twentyFourMatch[1]);
+    const m = Number(twentyFourMatch[2]);
+    if (Number.isNaN(h) || Number.isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+      return null;
+    }
+    return { hours24: h, minutes: m };
+  }
+
+  return null;
+}
+
+/**
+ * Converts a 12-hour or 24-hour time string into HTML `<input type="time">` 24-hour "HH:mm".
+ */
+export function to24HourTime(value: string): string {
+  const parts = parseTimeToParts(value);
+  if (!parts) return '';
+  return `${String(parts.hours24).padStart(2, '0')}:${String(parts.minutes).padStart(2, '0')}`;
+}
+
+/**
+ * Formats a 24-hour or 12-hour time string into clean 12-hour "h:mm AM/PM" (e.g., "2:00 PM").
+ */
+export function to12HourTime(value: string): string {
+  const parts = parseTimeToParts(value);
+  if (!parts) return value.trim();
+  const period = parts.hours24 >= 12 ? 'PM' : 'AM';
+  const h12 = parts.hours24 % 12 === 0 ? 12 : parts.hours24 % 12;
+  return `${h12}:${String(parts.minutes).padStart(2, '0')} ${period}`;
+}
+
 export function calculateDurationMinutes(
   startTime: string,
   endTime: string
 ): number | null {
-  const startMatch = /^(\d{1,2}):(\d{2})$/.exec(startTime.trim());
-  const endMatch = /^(\d{1,2}):(\d{2})$/.exec(endTime.trim());
-  if (!startMatch || !endMatch) return null;
+  const start = parseTimeToParts(startTime);
+  const end = parseTimeToParts(endTime);
+  if (!start || !end) return null;
 
-  const startTotal = Number(startMatch[1]) * 60 + Number(startMatch[2]);
-  const endTotal = Number(endMatch[1]) * 60 + Number(endMatch[2]);
-  if (Number.isNaN(startTotal) || Number.isNaN(endTotal)) return null;
+  const startTotal = start.hours24 * 60 + start.minutes;
+  const endTotal = end.hours24 * 60 + end.minutes;
 
   const diff = endTotal - startTotal;
   return diff >= 0 ? diff : diff + 24 * 60;
@@ -104,7 +157,10 @@ export function createEmptyReport(
 }
 
 function cleanBulletText(line: string): string {
-  return line.replace(/^\s*(?:[-*+]|(?:\d+\.))\s+/, '').trim();
+  return line
+    .replace(/^\s*(?:[-*+]|(?:\d+\.))\s+/, '')
+    .replace(/^\*?\*?arrival\s*\/\s*site\s*status:\*?\*?\s*/i, '')
+    .trim();
 }
 
 function normalizeBulletList(lines: string[] | undefined): string[] {
@@ -154,16 +210,8 @@ export function buildStrictReportBodyMarkdown(
     );
   }
 
-  const arrival = sections.arrivalStatus?.trim();
   const findings = normalizeBulletList(sections.findings);
-  const findingBullets: string[] = [];
-  if (arrival) {
-    findingBullets.push(`* **Arrival / Site Status:** ${arrival}`);
-  }
-  for (const finding of findings) {
-    if (arrival && finding.toLowerCase() === arrival.toLowerCase()) continue;
-    findingBullets.push(`* ${finding}`);
-  }
+  const findingBullets = findings.map((finding) => `* ${finding}`);
 
   blocks.push(
     [
@@ -210,7 +258,6 @@ export function buildStructuredDraftMarkdown(
   draft: StructuredReportDraft
 ): string {
   return buildStrictReportBodyMarkdown({
-    arrivalStatus: draft.arrivalStatus,
     equipmentSummary: draft.equipmentSummary,
     findings: draft.findings,
     actionsTaken: draft.actionsTaken,
@@ -460,16 +507,21 @@ export function formatServiceReport(
     );
   });
 
-  // 1. Header fields
+  // 1. Header fields (format times in 12-hour h:mm AM/PM format)
+  const start12 = report.startTime.trim()
+    ? to12HourTime(report.startTime)
+    : '';
+  const end12 = report.endTime.trim() ? to12HourTime(report.endTime) : '';
+
   const timeRange =
-    report.startTime && report.endTime
-      ? `${report.startTime} – ${report.endTime}`
-      : report.startTime || report.endTime || 'N/A';
+    start12 && end12
+      ? `${start12} – ${end12}`
+      : start12 || end12 || 'N/A';
 
   const plainTimeRange =
-    report.startTime && report.endTime
-      ? `${report.startTime} - ${report.endTime}`
-      : report.startTime || report.endTime || 'N/A';
+    start12 && end12
+      ? `${start12} - ${end12}`
+      : start12 || end12 || 'N/A';
 
   const clientProjectParts = [
     report.clientName.trim(),

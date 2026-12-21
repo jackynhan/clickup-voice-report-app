@@ -143,6 +143,12 @@ export function ReportPreviewCopyModal({
   const [localPostedAt, setLocalPostedAt] = useState<string | null>(null);
   const [localUploadedIds, setLocalUploadedIds] = useState<string[]>([]);
   const [lastUploadedCount, setLastUploadedCount] = useState<number>(0);
+  const [localUpdatedStatus, setLocalUpdatedStatus] = useState<string | null>(
+    null
+  );
+  const [statusUpdateError, setStatusUpdateError] = useState<string | null>(
+    null
+  );
   const [justPostedBanner, setJustPostedBanner] = useState(false);
   const [postError, setPostError] = useState<string | null>(null);
   const [failedAttachments, setFailedAttachments] = useState<
@@ -163,6 +169,8 @@ export function ReportPreviewCopyModal({
       setLocalPostedAt(null);
       setLocalUploadedIds([]);
       setLastUploadedCount(0);
+      setLocalUpdatedStatus(null);
+      setStatusUpdateError(null);
       setJustPostedBanner(false);
       setPostError(null);
       setFailedAttachments([]);
@@ -175,8 +183,15 @@ export function ReportPreviewCopyModal({
   const hasRealClickUpTask = Boolean(
     report.taskId && !report.taskId.startsWith('mock-')
   );
+  const hasFollowUpItems = report.followUps.some(
+    (item) => item.title.trim().length > 0
+  );
+  const targetClickUpStatus: 'TO BILL' | 'FOLLOW UP REQUIRED' =
+    hasFollowUpItems ? 'FOLLOW UP REQUIRED' : 'TO BILL';
 
   const effectivePostedAt = localPostedAt ?? report.postedToClickUpAt ?? null;
+  const effectiveUpdatedStatus =
+    localUpdatedStatus ?? report.clickUpStatusUpdatedTo ?? null;
   const isPosted = Boolean(effectivePostedAt);
   const editedSinceLastPost = Boolean(
     effectivePostedAt &&
@@ -293,6 +308,48 @@ export function ReportPreviewCopyModal({
     return { succeededIds, failures };
   };
 
+  const updateClickUpTaskStatus = async (
+    taskId: string,
+    status: 'TO BILL' | 'FOLLOW UP REQUIRED'
+  ): Promise<{ ok: boolean; appliedStatus?: string; error?: string }> => {
+    setPostingPhaseLabel(`Updating status to ${status}...`);
+    try {
+      const response = await fetch('/api/clickup/update-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId, status }),
+      });
+
+      const data = (await response.json().catch(() => ({}))) as {
+        success?: boolean;
+        status?: string;
+        error?: string;
+      };
+
+      if (!response.ok || !data.success) {
+        return {
+          ok: false,
+          error:
+            data.error ||
+            `Failed to update ClickUp task status (HTTP ${response.status}).`,
+        };
+      }
+
+      return {
+        ok: true,
+        appliedStatus: data.status || status,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to update ClickUp task status.',
+      };
+    }
+  };
+
   const handlePostToClickUp = async (allowRepost = false) => {
     if (!hasRealClickUpTask || !report.taskId || postingToClickUp) {
       return;
@@ -304,10 +361,11 @@ export function ReportPreviewCopyModal({
     setPostingToClickUp(true);
     setPostingPhaseLabel('Posting report...');
     setPostError(null);
+    setStatusUpdateError(null);
     setFailedAttachments([]);
 
     try {
-      // Always send clean plain text with zero raw Markdown syntax to ClickUp
+      // 1. Always send clean plain text with zero raw Markdown syntax to ClickUp
       const response = await fetch('/api/clickup/post-comment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -340,6 +398,7 @@ export function ReportPreviewCopyModal({
       let newlyUploadedIds: string[] = [];
       let uploadFailures: FailedAttachmentUpload[] = [];
 
+      // 2. Upload any attached photos/diagrams sequentially
       if (attachmentsToUpload.length > 0) {
         const uploadResult = await uploadAttachmentsToClickUp(
           report.taskId,
@@ -349,6 +408,12 @@ export function ReportPreviewCopyModal({
         uploadFailures = uploadResult.failures;
       }
 
+      // 3. Automatically update ClickUp task status (TO BILL vs FOLLOW UP REQUIRED)
+      const statusResult = await updateClickUpTaskStatus(
+        report.taskId,
+        targetClickUpStatus
+      );
+
       const mergedUploadedIds = Array.from(
         new Set([...existingUploaded, ...newlyUploadedIds])
       );
@@ -357,6 +422,9 @@ export function ReportPreviewCopyModal({
         ...report,
         postedToClickUpAt: postedIso,
         uploadedClickUpAttachmentIds: mergedUploadedIds,
+        ...(statusResult.ok && statusResult.appliedStatus
+          ? { clickUpStatusUpdatedTo: statusResult.appliedStatus }
+          : {}),
         updatedAt: postedIso,
       };
 
@@ -364,6 +432,11 @@ export function ReportPreviewCopyModal({
       setLocalUploadedIds(mergedUploadedIds);
       setLastUploadedCount(newlyUploadedIds.length);
       setFailedAttachments(uploadFailures);
+      if (statusResult.ok && statusResult.appliedStatus) {
+        setLocalUpdatedStatus(statusResult.appliedStatus);
+      } else if (statusResult.error) {
+        setStatusUpdateError(statusResult.error);
+      }
       setJustPostedBanner(true);
       setSavedConfirmed(true);
 
@@ -378,6 +451,41 @@ export function ReportPreviewCopyModal({
           ? err.message
           : 'Failed to post report to ClickUp Task Activity.'
       );
+    } finally {
+      setPostingToClickUp(false);
+      setPostingPhaseLabel('');
+    }
+  };
+
+  const handleRetryStatusUpdateOnly = async () => {
+    if (!hasRealClickUpTask || !report.taskId || postingToClickUp) return;
+
+    setPostingToClickUp(true);
+    setStatusUpdateError(null);
+    try {
+      const statusResult = await updateClickUpTaskStatus(
+        report.taskId,
+        targetClickUpStatus
+      );
+
+      if (statusResult.ok && statusResult.appliedStatus) {
+        setLocalUpdatedStatus(statusResult.appliedStatus);
+        setJustPostedBanner(true);
+        const updatedReport: ServiceReport = {
+          ...report,
+          postedToClickUpAt: effectivePostedAt ?? new Date().toISOString(),
+          uploadedClickUpAttachmentIds: Array.from(uploadedIdSet),
+          clickUpStatusUpdatedTo: statusResult.appliedStatus,
+          updatedAt: report.updatedAt,
+        };
+        if (onPostedToClickUp) {
+          await onPostedToClickUp(updatedReport);
+        } else if (onSaveReport) {
+          await triggerSave(updatedReport);
+        }
+      } else if (statusResult.error) {
+        setStatusUpdateError(statusResult.error);
+      }
     } finally {
       setPostingToClickUp(false);
       setPostingPhaseLabel('');
@@ -587,8 +695,29 @@ export function ReportPreviewCopyModal({
               <span>
                 {lastUploadedCount > 0
                   ? `Posted report & ${lastUploadedCount} ${lastUploadedCount === 1 ? 'photo' : 'photos'} to ClickUp`
-                  : 'Posted report to ClickUp Task Activity'}
+                  : 'Posted to ClickUp'}
+                {effectiveUpdatedStatus
+                  ? ` & status updated to ${effectiveUpdatedStatus.toUpperCase()}`
+                  : ''}
               </span>
+            </div>
+          )}
+
+          {statusUpdateError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 space-y-1.5"
+            >
+              <div className="flex items-start gap-2 font-semibold">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  Report was posted, but ClickUp task status could not be updated to{' '}
+                  <strong>{targetClickUpStatus}</strong>:
+                </span>
+              </div>
+              <p className="pl-6 text-[11px] text-amber-900">
+                {statusUpdateError}
+              </p>
             </div>
           )}
 
@@ -652,7 +781,7 @@ export function ReportPreviewCopyModal({
                   hasRealClickUpTask
                     ? isPosted
                       ? 'Already posted to ClickUp Task Activity'
-                      : 'Post clean plain-text report and upload attached photos/diagrams to ClickUp'
+                      : `Post clean plain-text report, upload attachments, and update task status to ${targetClickUpStatus}`
                     : 'Link a ClickUp task to post directly.'
                 }
                 className={cn(
@@ -676,6 +805,9 @@ export function ReportPreviewCopyModal({
                       {uploadedIdSet.size > 0
                         ? `Posted report & ${uploadedIdSet.size} ${uploadedIdSet.size === 1 ? 'photo' : 'photos'} to ClickUp`
                         : 'Posted'}
+                      {effectiveUpdatedStatus
+                        ? ` (${effectiveUpdatedStatus.toUpperCase()})`
+                        : ''}
                     </span>
                   </>
                 ) : (
@@ -690,6 +822,28 @@ export function ReportPreviewCopyModal({
                   </>
                 )}
               </button>
+
+              {isPosted && statusUpdateError && hasRealClickUpTask && (
+                <button
+                  id="btn-retry-status-update"
+                  type="button"
+                  onClick={() => void handleRetryStatusUpdateOnly()}
+                  disabled={postingToClickUp}
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 text-sm font-bold text-white shadow-xs transition hover:bg-amber-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {postingToClickUp ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>{postingPhaseLabel || 'Updating status...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="h-4 w-4" />
+                      <span>Retry Status Update</span>
+                    </>
+                  )}
+                </button>
+              )}
 
               {isPosted &&
                 pendingAttachments.length > 0 &&
@@ -752,16 +906,18 @@ export function ReportPreviewCopyModal({
                   <>
                     <Paperclip className="h-3 w-3 shrink-0 text-slate-400" />
                     <span>
-                      Posts clean plain text (no Markdown symbols) and automatically uploads {pendingAttachments.length}{' '}
+                      Posts plain text, uploads {pendingAttachments.length}{' '}
                       {pendingAttachments.length === 1
                         ? 'photo/diagram'
-                        : 'photos/diagrams'}{' '}
-                      to ClickUp.
+                        : 'photos/diagrams'}
+                      , and sets ClickUp status to{' '}
+                      <strong>{targetClickUpStatus}</strong>.
                     </span>
                   </>
                 ) : (
                   <span>
-                    Posts clean plain text (no raw Markdown symbols) to the linked ClickUp task activity.
+                    Posts clean plain text and sets ClickUp status to{' '}
+                    <strong>{targetClickUpStatus}</strong>.
                   </span>
                 )}
               </p>

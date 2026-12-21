@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { buildStrictReportBodyMarkdown } from '@/services/reportFormatter';
+import {
+  buildStrictReportBodyMarkdown,
+  calculateDurationMinutes,
+  to12HourTime,
+} from '@/services/reportFormatter';
 import type {
   ParsedFollowUpItem,
   ParsedQuoteItem,
@@ -27,13 +31,15 @@ Summarize and map the story into clean, concise, natural professional English su
 
 Return STRICT JSON ONLY (no markdown code fences) matching this exact schema:
 {
-  "arrivalStatus": "Brief summary of site condition / client-reported issue upon arrival",
+  "serviceDate": "YYYY-MM-DD or null if not mentioned in the story",
+  "startTime": "12-hour format h:mm AM/PM (e.g., 2:00 PM) or null if not mentioned in the story",
+  "endTime": "12-hour format h:mm AM/PM (e.g., 3:30 PM) or null if not mentioned in the story",
   "equipmentSummary": [
     "Optional: ONLY include if new, replaced, or decommissioned hardware was physically installed/swapped/removed on this visit. Format: Location/Subsystem - Make & Model (Qty: X). Return [] for pure service, inspection, or software-only visits."
   ],
   "findings": [
-    "Bullet point finding 1 (diagnostic steps, symptoms, root causes)",
-    "Bullet point finding 2"
+    "Opening finding combining initial arrival/site condition and client-reported symptoms (do NOT prefix with 'Arrival / Site Status:')",
+    "Bullet point finding 2 (diagnostic steps, identified root causes)"
   ],
   "actionsTaken": [
     "Category/Hardware: Action taken 1 (physical mounting, replacements, wiring, DSP/control settings changed)",
@@ -59,12 +65,14 @@ Return STRICT JSON ONLY (no markdown code fences) matching this exact schema:
 
 Strict Rules:
 1. Auto-detect input language and translate/summarize EVERY field strictly into polished, concise, professional English with zero Chinese or non-English characters. Preserve exact equipment make/model numbers, room names, colleague names, and addresses accurately.
-2. Keep findings and actionsTaken clean, non-redundant bullet strings. Prefix each action in actionsTaken with a short bold-ready category like "DSP / Audio: ..." or "Cabling & Terminations: ...".
-3. Do NOT put testing/handover inside actionsTaken—put all testing verification and client handover details in testingAndHandover.
-4. Put ANY mentioned follow-up visits, pending parts, monitoring, or colleague handoffs (e.g., "tell Daniel to...", "need Walter to check...") into followUpItems with the colleague's name in assignee. Return [] if the job is fully complete with no follow-ups.
-5. Put ANY recommended hardware replacements, cabling additions, or upgrade proposals for quoting into quoteItems. Return [] if none were mentioned.
-6. equipmentSummary MUST be [] if no hardware was physically installed, replaced, or decommissioned during this visit.
-7. Never invent model numbers, prices, or facts not present in the technician's story or task context.`;
+2. Combine any arrival/site condition directly into the opening bullet(s) of findings. Do NOT output a separate arrivalStatus field or an "Arrival / Site Status:" prefix.
+3. Keep findings and actionsTaken clean, non-redundant bullet strings. Prefix each action in actionsTaken with a short category like "DSP / Audio: ..." or "Cabling & Terminations: ...".
+4. Do NOT put testing/handover inside actionsTaken—put all testing verification and client handover details in testingAndHandover.
+5. Put ANY mentioned follow-up visits, pending parts, monitoring, or colleague handoffs (e.g., "tell Daniel to...", "need Walter to check...") into followUpItems with the colleague's name in assignee. Return [] if the job is fully complete with no follow-ups.
+6. Put ANY recommended hardware replacements, cabling additions, or upgrade proposals for quoting into quoteItems. Return [] if none were mentioned.
+7. equipmentSummary MUST be [] if no hardware was physically installed, replaced, or decommissioned during this visit.
+8. Only populate serviceDate (YYYY-MM-DD), startTime (12-hour h:mm AM/PM, e.g. "2:00 PM"), and endTime (12-hour h:mm AM/PM, e.g. "3:30 PM") if explicitly mentioned in the technician's story (use the provided Reference Date only to resolve explicit relative dates like "today" or "yesterday" stated in the story). Return null for any date or time not mentioned in the story.
+9. Never invent model numbers, dates, times, prices, or facts not present in the technician's story or task context.`;
 
 function stripExistingMarkdownScaffolding(raw: string): string {
   const lines = raw.replace(/\r\n/g, '\n').split('\n');
@@ -89,6 +97,7 @@ function stripExistingMarkdownScaffolding(raw: string): string {
     }
     const withoutBullet = trimmed
       .replace(/^(?:[-*+]|(?:\d+\.))\s+/, '')
+      .replace(/^\*?\*?arrival\s*\/\s*site\s*status:\*?\*?\s*/i, '')
       .replace(
         /^\*\*Testing,\s*Verification\s*&\s*Client\s*Handover:\*\*\s*/i,
         'Testing & handover: '
@@ -99,6 +108,126 @@ function stripExistingMarkdownScaffolding(raw: string): string {
   }
 
   return cleanedLines.join('\n').trim() || raw.trim();
+}
+
+function normalizeServiceDate(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || /^null$/i.test(trimmed)) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const yyyy = parsed.getFullYear();
+  const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+  const dd = String(parsed.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function normalize12HourTime(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || /^null$/i.test(trimmed)) return null;
+  const formatted = to12HourTime(trimmed);
+  return /^\d{1,2}:\d{2}\s+(?:AM|PM)$/.test(formatted) ? formatted : null;
+}
+
+const MONTH_NAME_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function extractDateTimeHeuristic(
+  text: string,
+  referenceDate?: string
+): {
+  serviceDate: string | null;
+  startTime: string | null;
+  endTime: string | null;
+} {
+  let serviceDate: string | null = null;
+  const refDate =
+    referenceDate && /^\d{4}-\d{2}-\d{2}$/.test(referenceDate)
+      ? referenceDate
+      : new Date().toISOString().slice(0, 10);
+  const refYear = Number(refDate.slice(0, 4));
+
+  const isoMatch = /\b(\d{4}-\d{2}-\d{2})\b/.exec(text);
+  if (isoMatch?.[1]) {
+    serviceDate = isoMatch[1];
+  } else {
+    const monthDayMatch =
+      /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?\b/i.exec(
+        text
+      );
+    if (monthDayMatch?.[1] && monthDayMatch[2]) {
+      const m = MONTH_NAME_MAP[monthDayMatch[1].toLowerCase()];
+      const d = Number(monthDayMatch[2]);
+      const y = monthDayMatch[3] ? Number(monthDayMatch[3]) : refYear;
+      if (m && d >= 1 && d <= 31) {
+        serviceDate = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      }
+    } else if (/\byesterday\b/i.test(text)) {
+      const dt = new Date(`${refDate}T12:00:00Z`);
+      dt.setUTCDate(dt.getUTCDate() - 1);
+      serviceDate = dt.toISOString().slice(0, 10);
+    } else if (/\btoday\b/i.test(text)) {
+      serviceDate = refDate;
+    }
+  }
+
+  let startTime: string | null = null;
+  let endTime: string | null = null;
+
+  // Match explicit time ranges like "2:00 PM to 3:30 PM", "9am - 11:30am", "from 2 to 3:30 PM"
+  const rangeMatch =
+    /\b(?:from\s+)?(\d{1,2}(?::\d{2})?)\s*(am|pm)?\s*(?:to|-|–|until)\s*(\d{1,2}(?::\d{2})?)\s*(am|pm)\b/i.exec(
+      text
+    );
+  if (rangeMatch?.[1] && rangeMatch[3] && rangeMatch[4]) {
+    const endMeridiem = rangeMatch[4].toUpperCase();
+    const startMeridiem = (rangeMatch[2] || endMeridiem).toUpperCase();
+    startTime = normalize12HourTime(`${rangeMatch[1]} ${startMeridiem}`);
+    endTime = normalize12HourTime(`${rangeMatch[3]} ${endMeridiem}`);
+  } else {
+    // Match 24-hour time range like "14:00 - 15:30" or "14:00 to 15:30"
+    const range24Match =
+      /\b([01]?\d|2[0-3]):([0-5]\d)\s*(?:to|-|–|until)\s*([01]?\d|2[0-3]):([0-5]\d)\b/i.exec(
+        text
+      );
+    if (
+      range24Match?.[1] &&
+      range24Match[2] &&
+      range24Match[3] &&
+      range24Match[4]
+    ) {
+      startTime = normalize12HourTime(`${range24Match[1]}:${range24Match[2]}`);
+      endTime = normalize12HourTime(`${range24Match[3]}:${range24Match[4]}`);
+    }
+  }
+
+  return { serviceDate, startTime, endTime };
 }
 
 function parseDurationHeuristic(text: string): number | null {
@@ -175,8 +304,13 @@ function runLocalHeuristicParser(
     .map((s) => s.trim())
     .filter((s) => s.length > 1);
 
-  let arrivalStatus = '';
+  const extractedDateTime = extractDateTimeHeuristic(
+    cleaned,
+    taskContext?.serviceDate
+  );
+
   const equipmentSummary: string[] = [];
+  const arrivalFindings: string[] = [];
   const findings: string[] = [];
   const actionsTaken: string[] = [];
   const testingParts: string[] = [];
@@ -203,15 +337,14 @@ function runLocalHeuristicParser(
 
   const seen = new Set<string>();
   for (const seg of segments) {
-    const cleanSeg = seg.replace(/^Testing\s*&\s*handover:\s*/i, '').trim();
+    const cleanSeg = seg
+      .replace(/^Testing\s*&\s*handover:\s*/i, '')
+      .replace(/^Arrival\s*\/\s*Site\s*Status:\s*/i, '')
+      .trim();
     if (!cleanSeg) continue;
     const key = cleanSeg.toLowerCase().replace(/\.+$/, '');
     if (seen.has(key)) continue;
     seen.add(key);
-
-    if (!arrivalStatus && arrivalRegex.test(cleanSeg)) {
-      arrivalStatus = cleanSeg;
-    }
 
     if (hardwareChangeRegex.test(cleanSeg)) {
       equipmentSummary.push(`${locationPrefix} - ${cleanSeg} (Qty: 1)`);
@@ -226,9 +359,10 @@ function runLocalHeuristicParser(
     }
 
     if (quoteRegex.test(cleanSeg)) {
-      const qtyMatch = /(\d+)\s*(?:pcs|units?|sets?|m\b|replacement\b|shure\b)/i.exec(
-        cleanSeg
-      );
+      const qtyMatch =
+        /(\d+)\s*(?:pcs|units?|sets?|m\b|replacement\b|shure\b)/i.exec(
+          cleanSeg
+        );
       const qty = qtyMatch && Number(qtyMatch[1]) > 0 ? Number(qtyMatch[1]) : 1;
       quoteItems.push({
         item: cleanSeg.length > 64 ? `${cleanSeg.slice(0, 61)}...` : cleanSeg,
@@ -239,6 +373,8 @@ function runLocalHeuristicParser(
 
     if (testingRegex.test(cleanSeg) && !followUpRegex.test(cleanSeg)) {
       testingParts.push(cleanSeg);
+    } else if (arrivalRegex.test(cleanSeg)) {
+      arrivalFindings.push(cleanSeg);
     } else if (findingRegex.test(cleanSeg)) {
       findings.push(cleanSeg);
     } else if (!followUpRegex.test(cleanSeg) && !quoteRegex.test(cleanSeg)) {
@@ -251,14 +387,9 @@ function runLocalHeuristicParser(
     }
   }
 
-  if (!arrivalStatus) {
-    arrivalStatus =
-      segments[0] ||
-      'Arrived on site for scheduled AV inspection and troubleshooting.';
-  }
-
-  if (findings.length === 0) {
-    findings.push(cleaned);
+  const combinedFindings = [...arrivalFindings, ...findings];
+  if (combinedFindings.length === 0) {
+    combinedFindings.push(cleaned);
   }
 
   if (actionsTaken.length === 0) {
@@ -275,25 +406,35 @@ function runLocalHeuristicParser(
         : 'Completed functional verification and system checks; confirmed operational with client.';
 
   const formattedMarkdown = buildStrictReportBodyMarkdown({
-    arrivalStatus,
     equipmentSummary,
-    findings,
+    findings: combinedFindings,
     actionsTaken,
     testingAndHandover,
     followUpItems,
   });
 
+  const computedDurationFromTimes =
+    extractedDateTime.startTime && extractedDateTime.endTime
+      ? calculateDurationMinutes(
+          extractedDateTime.startTime,
+          extractedDateTime.endTime
+        )
+      : null;
+
   return {
     provider: 'heuristic',
-    arrivalStatus,
+    serviceDate: extractedDateTime.serviceDate,
+    startTime: extractedDateTime.startTime,
+    endTime: extractedDateTime.endTime,
     equipmentSummary,
-    findings,
+    findings: combinedFindings,
     actionsTaken,
     testingAndHandover,
     followUpItems: followUpItems.slice(0, 6),
     quoteItems: quoteItems.slice(0, 6),
     formattedMarkdown,
-    suggestedDurationMinutes: parseDurationHeuristic(cleaned),
+    suggestedDurationMinutes:
+      parseDurationHeuristic(cleaned) ?? computedDurationFromTimes,
     notice:
       'Summarized via local fallback parser (set GEMINI_API_KEY or OPENAI_API_KEY for full AI translation & structuring).',
   };
@@ -377,10 +518,34 @@ function sanitizeParsedPayload(
   fallbackTranscript: string,
   modelUsed?: string
 ): VoiceParseResponse {
-  const arrivalStatus =
-    typeof raw.arrivalStatus === 'string' ? raw.arrivalStatus.trim() : '';
+  const serviceDate = normalizeServiceDate(raw.serviceDate);
+  const startTime = normalize12HourTime(raw.startTime);
+  const endTime = normalize12HourTime(raw.endTime);
+
+  // Fold any stray arrivalStatus returned by the model into the front of findings
+  const strayArrival =
+    typeof raw.arrivalStatus === 'string'
+      ? raw.arrivalStatus
+          .replace(/^arrival\s*\/\s*site\s*status:\s*/i, '')
+          .trim()
+      : '';
   const equipmentSummary = toStringArray(raw.equipmentSummary);
-  const findings = toStringArray(raw.findings ?? raw.keyFindings);
+  const rawFindings = toStringArray(raw.findings ?? raw.keyFindings).map((f) =>
+    f.replace(/^arrival\s*\/\s*site\s*status:\s*/i, '').trim()
+  );
+  const mergedFindings: string[] = [];
+  if (strayArrival) {
+    mergedFindings.push(strayArrival);
+  }
+  for (const f of rawFindings) {
+    if (
+      f &&
+      !mergedFindings.some((m) => m.toLowerCase() === f.toLowerCase())
+    ) {
+      mergedFindings.push(f);
+    }
+  }
+
   const actionsTaken = parseActionsArray(raw.actionsTaken);
   const testingAndHandover =
     typeof raw.testingAndHandover === 'string'
@@ -394,10 +559,9 @@ function sanitizeParsedPayload(
   );
 
   const safeFindings =
-    findings.length > 0 ? findings : [fallbackTranscript];
+    mergedFindings.length > 0 ? mergedFindings : [fallbackTranscript];
 
   const formattedMarkdown = buildStrictReportBodyMarkdown({
-    arrivalStatus,
     equipmentSummary,
     findings: safeFindings,
     actionsTaken,
@@ -406,17 +570,22 @@ function sanitizeParsedPayload(
   });
 
   const rawDuration = raw.suggestedDurationMinutes;
-  const suggestedDurationMinutes =
+  const parsedDuration =
     typeof rawDuration === 'number' &&
     Number.isFinite(rawDuration) &&
     rawDuration > 0
       ? Math.round(rawDuration)
       : null;
 
+  const computedFromTimes =
+    startTime && endTime ? calculateDurationMinutes(startTime, endTime) : null;
+
   return {
     provider,
     modelUsed,
-    arrivalStatus,
+    serviceDate,
+    startTime,
+    endTime,
     equipmentSummary,
     findings: safeFindings,
     actionsTaken,
@@ -424,7 +593,7 @@ function sanitizeParsedPayload(
     followUpItems,
     quoteItems,
     formattedMarkdown,
-    suggestedDurationMinutes,
+    suggestedDurationMinutes: parsedDuration ?? computedFromTimes,
   };
 }
 
@@ -613,11 +782,12 @@ export async function POST(request: NextRequest) {
   const cleanTranscript = stripExistingMarkdownScaffolding(rawTranscript);
 
   const ctx = body.taskContext;
+  const referenceDate =
+    ctx?.serviceDate && /^\d{4}-\d{2}-\d{2}$/.test(ctx.serviceDate)
+      ? ctx.serviceDate
+      : new Date().toISOString().slice(0, 10);
   const contextLines = [
-    ctx?.serviceDate ? `Date: ${ctx.serviceDate}` : '',
-    ctx?.startTime || ctx?.endTime
-      ? `Time: ${ctx?.startTime || '?'} – ${ctx?.endTime || '?'}`
-      : '',
+    `Reference Date (use ONLY if the story mentions relative dates like "today" or "yesterday"; otherwise return null for unmentioned date/time): ${referenceDate}`,
     ctx?.technicianName ? `Prepared By: ${ctx.technicianName}` : '',
     ctx?.clientName || ctx?.taskTitle
       ? `Client / Project: ${[ctx?.clientName, ctx?.taskTitle].filter(Boolean).join(' - ')}`
