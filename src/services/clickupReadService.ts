@@ -255,7 +255,6 @@ function mapRawTask(raw: ClickUpRawTask): ClickUpTask {
     'customer',
     'company',
     'account',
-    '客戶',
   ]);
 
   const customLocation = extractCustomFieldValue(raw.custom_fields, [
@@ -264,7 +263,6 @@ function mapRawTask(raw: ClickUpRawTask): ClickUpTask {
     'venue',
     'address',
     'room',
-    '地點',
   ]);
 
   const dueDate =

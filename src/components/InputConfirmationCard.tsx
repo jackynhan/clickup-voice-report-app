@@ -38,22 +38,22 @@ const SERVICE_STATUS_OPTIONS: Array<{
 }> = [
   {
     value: 'completed',
-    label: 'Completed / 已完成',
+    label: 'Completed',
     activeClass: 'border-emerald-600 bg-emerald-50 text-emerald-800',
   },
   {
     value: 'follow_up_required',
-    label: 'Follow-Up / 需跟進',
+    label: 'Follow-Up Required',
     activeClass: 'border-amber-600 bg-amber-50 text-amber-900',
   },
   {
     value: 'pending_parts',
-    label: 'Pending Parts / 待零件',
+    label: 'Pending Parts',
     activeClass: 'border-orange-600 bg-orange-50 text-orange-900',
   },
   {
     value: 'monitoring',
-    label: 'Monitoring / 觀察中',
+    label: 'Monitoring',
     activeClass: 'border-blue-600 bg-blue-50 text-blue-800',
   },
 ];

@@ -51,7 +51,7 @@ interface VoiceMarkdownEditorProps {
 }
 
 const SAMPLE_WHOLE_STORY =
-  '今日去到18樓Boardroom做咗大約一個半鐘。到達現場時客戶反映Microsoft Teams會議遠端有明顯回音，而且接駁Laptop USB-C線時間中會黑畫面兩秒。檢查咗Q-SYS DSP設計同HDMI Matrix，發現Q-SYS入面AEC reference routing錯咗，同埋枱面條USB-C線插頭鬆咗導致接觸不良。已經重新設定Q-SYS AEC routing，重新固定枱底接線，同客戶IT做咗兩次Microsoft Teams通話測試，確認回音完全解決同畫面穩定，已經交接比客戶。下次需要叫Daniel跟進再返去重拉枱底走線同更新線路圖。另外建議報價更換一條3米主動式USB-C線同加裝一隻Shure MXA920天花收音咪做升級。';
+  'Arrived at the 18th Floor Boardroom and worked on site for about 1.5 hours. Upon arrival, the client reported noticeable far-end echo during Microsoft Teams meetings and intermittent 2-second black screens when connecting laptops via the table USB-C cable. Inspected the Q-SYS DSP configuration and HDMI matrix, finding that the Q-SYS AEC reference routing was misconfigured and the under-table USB-C connector was loose, causing intermittent signal drops. Reconfigured the Q-SYS AEC reference routing, re-seated and strain-relieved the under-table USB-C connection, and ran two test Microsoft Teams calls with client IT confirming echo was eliminated and video remained stable. Completed operational handover with the client. For follow-up, ask Daniel to schedule a return visit to re-pull the under-table cabling and update the system schematic. Also recommend quoting 1 replacement 3m active USB-C cable and 1 Shure MXA920 ceiling array microphone upgrade.';
 
 function formatTimer(seconds: number): string {
   const m = String(Math.floor(seconds / 60)).padStart(2, '0');
@@ -91,7 +91,7 @@ export function VoiceMarkdownEditor({
     [onRawTranscriptChange]
   );
 
-  // Silently defaults to zh-HK for seamless mixed Cantonese / English voice dictation
+  // Silently uses the configured or default English speech recognition locale
   const dictation = useVoiceDictation({
     onFinalTranscript: handleFinalSegment,
   });
@@ -219,7 +219,7 @@ export function VoiceMarkdownEditor({
           2. Tell the Whole Story &amp; Auto-Fill Report
         </h2>
         <p className="mt-0.5 text-xs text-slate-500">
-          Dictate or type your entire visit naturally (Cantonese, Chinese, or English). Gemini summarizes your story and auto-fills all sections below without touching uploaded photos or diagrams.
+          Dictate or type your entire visit naturally. Gemini summarizes your story into clean English and auto-fills all sections below without touching uploaded photos or diagrams.
         </p>
       </div>
 
@@ -298,7 +298,7 @@ export function VoiceMarkdownEditor({
             <span className="font-semibold text-red-600">Listening: </span>
             <span>
               {dictation.interimTranscript ||
-                'Tell the full story in Cantonese, Chinese, or English...'}
+                'Describe your full site visit naturally...'}
             </span>
           </div>
         )}

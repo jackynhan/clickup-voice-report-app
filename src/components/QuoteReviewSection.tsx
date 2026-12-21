@@ -11,17 +11,17 @@ interface QuoteReviewSectionProps {
 }
 
 const PROPOSAL_OPTIONS: Array<{ value: QuoteProposalType; label: string }> = [
-  { value: 'replacement', label: 'Replacement / 更換零件' },
-  { value: 'upgrade', label: 'System Upgrade / 系統升級' },
-  { value: 'new_addition', label: 'New Addition / 新增設備' },
-  { value: 'consumable', label: 'Consumable / 線材耗材' },
-  { value: 'labor_followup', label: 'Follow-Up Labor / 跟進人手' },
+  { value: 'replacement', label: 'Replacement' },
+  { value: 'upgrade', label: 'System Upgrade' },
+  { value: 'new_addition', label: 'New Addition' },
+  { value: 'consumable', label: 'Consumable' },
+  { value: 'labor_followup', label: 'Follow-Up Labor' },
 ];
 
 const URGENCY_OPTIONS: Array<{ value: QuoteUrgency; label: string }> = [
-  { value: 'immediate', label: 'Immediate / 緊急' },
-  { value: 'next_visit', label: 'Next Visit / 下次跟進' },
-  { value: 'optional_upgrade', label: 'Optional Upgrade / 升級建議' },
+  { value: 'immediate', label: 'Immediate' },
+  { value: 'next_visit', label: 'Next Visit' },
+  { value: 'optional_upgrade', label: 'Optional Upgrade' },
 ];
 
 function createNewQuoteItem(): QuoteItem {
@@ -75,7 +75,7 @@ export function QuoteReviewSection({
             className="flex items-center gap-2 text-base font-bold text-slate-900"
           >
             <Briefcase className="h-4 w-4 text-amber-700" />
-            <span>5. Quote & Upgrade Handoff (報價及升級交接)</span>
+            <span>5. Quote &amp; Upgrade Handoff</span>
             <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900">
               {items.length}
             </span>

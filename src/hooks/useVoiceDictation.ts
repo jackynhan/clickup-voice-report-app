@@ -80,7 +80,7 @@ export function useVoiceDictation(
   const defaultLang =
     options.initialLang ||
     process.env.NEXT_PUBLIC_SPEECH_LANG ||
-    'zh-HK';
+    'en-US';
 
   const [isSupported, setIsSupported] = useState(false);
   const [isListening, setIsListening] = useState(false);

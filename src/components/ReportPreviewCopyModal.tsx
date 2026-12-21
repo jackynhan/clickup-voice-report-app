@@ -10,6 +10,7 @@ import {
   FileCode2,
   FileText,
   Loader2,
+  RefreshCw,
   Save,
   Send,
   X,
@@ -24,7 +25,7 @@ interface ReportPreviewCopyModalProps {
   autoSaveOnCopy?: boolean;
   onClose: () => void;
   onSaveReport?: (report: ServiceReport) => Promise<void>;
-  onPostedToClickUp?: (taskTitle: string) => void;
+  onPostedToClickUp?: (updatedReport: ServiceReport) => Promise<void> | void;
 }
 
 type PreviewTab = 'rendered' | 'markdown' | 'plaintext';
@@ -76,7 +77,8 @@ export function ReportPreviewCopyModal({
   const [saving, setSaving] = useState(false);
 
   const [postingToClickUp, setPostingToClickUp] = useState(false);
-  const [postedToClickUp, setPostedToClickUp] = useState(false);
+  const [localPostedAt, setLocalPostedAt] = useState<string | null>(null);
+  const [justPostedBanner, setJustPostedBanner] = useState(false);
   const [postError, setPostError] = useState<string | null>(null);
 
   const formatted = useMemo(() => {
@@ -89,7 +91,8 @@ export function ReportPreviewCopyModal({
       setCopiedType(null);
       setSavedConfirmed(false);
       setPostingToClickUp(false);
-      setPostedToClickUp(false);
+      setLocalPostedAt(null);
+      setJustPostedBanner(false);
       setPostError(null);
     }
   }, [open]);
@@ -101,11 +104,24 @@ export function ReportPreviewCopyModal({
     report.taskId && !report.taskId.startsWith('mock-')
   );
 
-  const triggerSave = async () => {
+  const effectivePostedAt = localPostedAt ?? report.postedToClickUpAt ?? null;
+  const isPosted = Boolean(effectivePostedAt);
+  const editedSinceLastPost = Boolean(
+    effectivePostedAt &&
+      !localPostedAt &&
+      report.updatedAt &&
+      new Date(report.updatedAt).getTime() >
+        new Date(effectivePostedAt).getTime() + 1000
+  );
+
+  const activeCommentText =
+    tab === 'plaintext' ? formatted.plainText : formatted.markdown;
+
+  const triggerSave = async (targetReport: ServiceReport = report) => {
     if (!onSaveReport) return;
     setSaving(true);
     try {
-      await onSaveReport(report);
+      await onSaveReport(targetReport);
       setSavedConfirmed(true);
     } finally {
       setSaving(false);
@@ -125,8 +141,11 @@ export function ReportPreviewCopyModal({
     }
   };
 
-  const handlePostToClickUp = async () => {
-    if (!hasRealClickUpTask || !report.taskId || postingToClickUp || postedToClickUp) {
+  const handlePostToClickUp = async (allowRepost = false) => {
+    if (!hasRealClickUpTask || !report.taskId || postingToClickUp) {
+      return;
+    }
+    if (isPosted && !allowRepost) {
       return;
     }
 
@@ -139,32 +158,45 @@ export function ReportPreviewCopyModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           taskId: report.taskId,
-          commentText: formatted.markdown,
+          commentText: activeCommentText,
+          notifyAll: false,
         }),
       });
 
       const data = (await response.json().catch(() => ({}))) as {
         success?: boolean;
+        commentId?: string;
+        date?: number | string;
         error?: string;
       };
 
       if (!response.ok || !data.success) {
         throw new Error(
-          data.error || `Failed to post comment (HTTP ${response.status})`
+          data.error || `Failed to post comment (HTTP ${response.status}).`
         );
       }
 
-      setPostedToClickUp(true);
-      onPostedToClickUp?.(report.taskTitle || report.taskId);
+      const postedIso = new Date().toISOString();
+      const updatedReport: ServiceReport = {
+        ...report,
+        postedToClickUpAt: postedIso,
+        updatedAt: postedIso,
+      };
 
-      if (autoSaveOnCopy && onSaveReport) {
-        await triggerSave();
+      setLocalPostedAt(postedIso);
+      setJustPostedBanner(true);
+      setSavedConfirmed(true);
+
+      if (onPostedToClickUp) {
+        await onPostedToClickUp(updatedReport);
+      } else if (onSaveReport) {
+        await triggerSave(updatedReport);
       }
     } catch (err) {
       setPostError(
         err instanceof Error
           ? err.message
-          : 'Failed to post report to ClickUp Activity.'
+          : 'Failed to post report to ClickUp Task Activity.'
       );
     } finally {
       setPostingToClickUp(false);
@@ -212,7 +244,7 @@ export function ReportPreviewCopyModal({
               id="modal-report-title"
               className="truncate text-base font-bold text-slate-900"
             >
-              Report Preview, Copy &amp; Post to ClickUp
+              Report Preview, Copy &amp; Post
             </h2>
             <p className="text-xs text-slate-500">
               Copy to paste anywhere, or post directly to the linked ClickUp task activity.
@@ -291,10 +323,10 @@ export function ReportPreviewCopyModal({
                 <span>Append Attachments</span>
               </label>
             )}
-            {postedToClickUp && (
+            {isPosted && (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
                 <Check className="h-3.5 w-3.5" />
-                Posted to ClickUp
+                Posted to ClickUp Task Activity
               </span>
             )}
             {savedConfirmed && (
@@ -317,6 +349,18 @@ export function ReportPreviewCopyModal({
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-3">
+          {justPostedBanner && (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800"
+            >
+              <Check className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>
+                Posted to ClickUp Task Activity and recorded in Service History.
+              </span>
+            </div>
+          )}
+
           {postError && (
             <div
               role="alert"
@@ -341,46 +385,76 @@ export function ReportPreviewCopyModal({
         {/* Sticky Action Footer */}
         <div className="border-t border-slate-200 bg-slate-50 px-4 py-3 pb-safe sm:px-5 space-y-2">
           {/* Primary Direct ClickUp Post Action */}
-          <button
-            id="btn-post-to-clickup"
-            type="button"
-            onClick={() => void handlePostToClickUp()}
-            disabled={!hasRealClickUpTask || postingToClickUp || postedToClickUp}
-            title={
-              hasRealClickUpTask
-                ? 'Post this report directly as a comment on the linked ClickUp task'
-                : 'Select a live ClickUp task from Assigned Tasks to enable direct posting'
-            }
-            className={cn(
-              'inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold shadow-xs transition active:scale-[0.98] disabled:cursor-not-allowed',
-              postedToClickUp
-                ? 'bg-emerald-600 text-white'
-                : hasRealClickUpTask
-                  ? 'bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-60'
-                  : 'border border-slate-200 bg-slate-100 text-slate-400'
+          <div className="space-y-1">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <button
+                id="btn-post-to-clickup"
+                type="button"
+                onClick={() => void handlePostToClickUp(false)}
+                disabled={!hasRealClickUpTask || postingToClickUp || isPosted}
+                title={
+                  hasRealClickUpTask
+                    ? isPosted
+                      ? 'Already posted to ClickUp Task Activity'
+                      : 'Post this report directly to the linked ClickUp task activity'
+                    : 'Link a ClickUp task to post directly.'
+                }
+                className={cn(
+                  'inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold shadow-xs transition active:scale-[0.98] disabled:cursor-not-allowed',
+                  isPosted
+                    ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : hasRealClickUpTask
+                      ? 'bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-60'
+                      : 'border border-slate-200 bg-slate-100 text-slate-400'
+                )}
+              >
+                {postingToClickUp ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Posting...</span>
+                  </>
+                ) : isPosted ? (
+                  <>
+                    <Check className="h-4 w-4 text-emerald-600" />
+                    <span>Posted</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="h-4 w-4" />
+                    <span>Post to Task Activity</span>
+                  </>
+                )}
+              </button>
+
+              {isPosted && editedSinceLastPost && hasRealClickUpTask && (
+                <button
+                  id="btn-post-again-clickup"
+                  type="button"
+                  onClick={() => void handlePostToClickUp(true)}
+                  disabled={postingToClickUp}
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white shadow-xs transition hover:bg-slate-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {postingToClickUp ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Posting...</span>
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="h-4 w-4" />
+                      <span>Post Again</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {!hasRealClickUpTask && (
+              <p className="text-center text-xs text-slate-500">
+                Link a ClickUp task to post directly.
+              </p>
             )}
-          >
-            {postingToClickUp ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Posting to ClickUp Activity...</span>
-              </>
-            ) : postedToClickUp ? (
-              <>
-                <Check className="h-4 w-4" />
-                <span>Posted to ClickUp Activity</span>
-              </>
-            ) : (
-              <>
-                <Send className="h-4 w-4" />
-                <span>
-                  {hasRealClickUpTask
-                    ? 'Post to ClickUp Activity'
-                    : 'Post to ClickUp Activity (No Linked Task)'}
-                </span>
-              </>
-            )}
-          </button>
+          </div>
 
           {/* Copy & Save Row */}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">

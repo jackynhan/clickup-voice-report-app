@@ -54,11 +54,12 @@ export async function POST(request: NextRequest) {
     serviceStatus: report.serviceStatus ?? 'completed',
     summaryNotesMarkdown: report.summaryNotesMarkdown ?? '',
     rawTranscript: report.rawTranscript,
-    speechLang: report.speechLang ?? 'zh-HK',
+    speechLang: report.speechLang ?? 'en-US',
     photos: Array.isArray(report.photos) ? report.photos : [],
     followUps: Array.isArray(report.followUps) ? report.followUps : [],
     quoteItems: Array.isArray(report.quoteItems) ? report.quoteItems : [],
     quoteHandoffSummary: report.quoteHandoffSummary ?? '',
+    postedToClickUpAt: report.postedToClickUpAt,
     createdAt: report.createdAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };

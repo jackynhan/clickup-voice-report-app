@@ -79,7 +79,7 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
           <div>
             <h3 className="flex items-center gap-2 text-base font-bold text-slate-900">
               <Camera className="h-4 w-4 text-blue-700" />
-              <span>3A. On-Site Service Photos (現場相片)</span>
+              <span>3A. On-Site Service Photos</span>
               <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
                 {onsitePhotos.length}
               </span>
@@ -180,7 +180,7 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
           <div>
             <h3 className="flex items-center gap-2 text-base font-bold text-slate-900">
               <Map className="h-4 w-4 text-amber-700" />
-              <span>3B. Floor Plans & Schematics (平面圖 / 線路圖)</span>
+              <span>3B. Floor Plans &amp; System Schematics / Wiring Diagrams</span>
               <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900">
                 {technicalDiagrams.length}
               </span>
@@ -226,7 +226,7 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
               ) : (
                 <Map className="h-4 w-4 text-amber-700" />
               )}
-              <span>+ Floor Plan (平面圖)</span>
+              <span>+ Floor Plan</span>
             </button>
 
             <button
@@ -241,14 +241,14 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
               ) : (
                 <CircuitBoard className="h-4 w-4" />
               )}
-              <span>+ Schematic (線路圖)</span>
+              <span>+ System Schematic</span>
             </button>
           </div>
         </div>
 
         {technicalDiagrams.length === 0 ? (
           <div className="mt-3 rounded-xl border border-dashed border-amber-200 bg-amber-50/40 px-4 py-6 text-center text-xs text-slate-600">
-            No floor plans (平面圖) or wiring schematics (線路圖) attached. Upload marked-up blueprints or hand-drawn signal diagrams here so follow-up and quoting colleagues can reference them clearly.
+            No floor plans or system schematics / wiring diagrams attached. Upload marked-up blueprints or hand-drawn signal diagrams here so follow-up and quoting colleagues can reference them clearly.
           </div>
         ) : (
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -273,7 +273,7 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
                           : 'absolute left-2 top-2 rounded-md bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-white shadow-xs'
                       }
                     >
-                      {isFloorPlan ? '平面圖 Floor Plan' : '線路圖 Schematic'}
+                      {isFloorPlan ? 'Floor Plan' : 'System Schematic'}
                     </span>
 
                     <div className="absolute right-2 top-2 flex gap-1.5">

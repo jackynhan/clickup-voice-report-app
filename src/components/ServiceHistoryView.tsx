@@ -265,6 +265,15 @@ export function ServiceHistoryView({
                     >
                       {badge.label}
                     </span>
+                    {report.postedToClickUpAt && (
+                      <span
+                        title={`Posted to ClickUp Task Activity on ${new Date(report.postedToClickUpAt).toLocaleString()}`}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700"
+                      >
+                        <CheckSquare className="h-3 w-3" />
+                        Posted to ClickUp
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-3 text-xs tabular-nums text-slate-500">

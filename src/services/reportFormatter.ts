@@ -55,7 +55,7 @@ export function calculateDurationMinutes(
 export function createEmptyReport(
   task?: ClickUpTask,
   defaultTechnician = '',
-  defaultSpeechLang = 'zh-HK'
+  defaultSpeechLang = 'en-US'
 ): ServiceReport {
   const now = new Date();
   const yyyy = now.getFullYear();
@@ -267,7 +267,7 @@ function parseEditorMarkdownSections(markdown: string): ExtractedMarkdownSection
     }
 
     if (
-      /^#{1,4}\s*\*?\*?(?:key findings(?:\s*&\s*troubleshooting)?|發現問題|findings|issues)/i.test(
+      /^#{1,4}\s*\*?\*?(?:key findings(?:\s*&\s*troubleshooting)?|findings|issues)/i.test(
         trimmed
       )
     ) {
@@ -277,9 +277,7 @@ function parseEditorMarkdownSections(markdown: string): ExtractedMarkdownSection
     }
 
     if (
-      /^#{1,4}\s*\*?\*?(?:actions taken|現場檢查及處理|on-site work)/i.test(
-        trimmed
-      )
+      /^#{1,4}\s*\*?\*?(?:actions taken|on-site work)/i.test(trimmed)
     ) {
       currentBucket = 'actions';
       result.hasStrictHeadings = true;
@@ -287,9 +285,7 @@ function parseEditorMarkdownSections(markdown: string): ExtractedMarkdownSection
     }
 
     if (
-      /^#{1,4}\s*\*?\*?(?:follow-?up action items?|follow-?up|跟進事項)/i.test(
-        trimmed
-      )
+      /^#{1,4}\s*\*?\*?(?:follow-?up action items?|follow-?up)/i.test(trimmed)
     ) {
       currentBucket = 'followups';
       result.hasStrictHeadings = true;
@@ -590,12 +586,12 @@ export function formatServiceReport(
     });
     floorPlans.forEach((fp, idx) => {
       attLines.push(
-        `* **Floor Plan (平面圖) ${getDiagramReferenceLabel(fp, idx)}:** ${fp.caption.trim() || 'No description'} (\`${fp.fileName}\`)`
+        `* **Floor Plan ${getDiagramReferenceLabel(fp, idx)}:** ${fp.caption.trim() || 'No description'} (\`${fp.fileName}\`)`
       );
     });
     schematics.forEach((sch, idx) => {
       attLines.push(
-        `* **System Schematic (線路圖) ${getDiagramReferenceLabel(sch, idx)}:** ${sch.caption.trim() || 'No description'} (\`${sch.fileName}\`)`
+        `* **System Schematic ${getDiagramReferenceLabel(sch, idx)}:** ${sch.caption.trim() || 'No description'} (\`${sch.fileName}\`)`
       );
     });
     blocks.push(attLines.join('\n'));

@@ -6,8 +6,9 @@ export const revalidate = 0;
 const CLICKUP_API_BASE = 'https://api.clickup.com/api/v2';
 
 interface PostCommentRequestBody {
-  taskId?: string;
-  commentText?: string;
+  taskId?: unknown;
+  commentText?: unknown;
+  notifyAll?: unknown;
 }
 
 export async function POST(request: NextRequest) {
@@ -16,17 +17,20 @@ export async function POST(request: NextRequest) {
     body = (await request.json()) as PostCommentRequestBody;
   } catch {
     return NextResponse.json(
-      { error: 'Invalid JSON request body.' },
+      { success: false, error: 'Invalid JSON request body.' },
       { status: 400 }
     );
   }
 
-  const taskId = body.taskId?.trim();
-  const commentText = body.commentText?.trim();
+  const taskId = typeof body.taskId === 'string' ? body.taskId.trim() : '';
+  const commentText =
+    typeof body.commentText === 'string' ? body.commentText.trim() : '';
+  const notifyAll =
+    typeof body.notifyAll === 'boolean' ? body.notifyAll : false;
 
   if (!taskId) {
     return NextResponse.json(
-      { error: 'A linked ClickUp taskId is required.' },
+      { success: false, error: 'A linked ClickUp taskId is required.' },
       { status: 400 }
     );
   }
@@ -34,8 +38,9 @@ export async function POST(request: NextRequest) {
   if (taskId.startsWith('mock-')) {
     return NextResponse.json(
       {
+        success: false,
         error:
-          'Cannot post comments to a demo task. Select a live ClickUp task first.',
+          'Cannot post comments to a demo task. Link a live ClickUp task first.',
       },
       { status: 400 }
     );
@@ -43,7 +48,7 @@ export async function POST(request: NextRequest) {
 
   if (!commentText) {
     return NextResponse.json(
-      { error: 'Comment text cannot be empty.' },
+      { success: false, error: 'Comment text cannot be empty.' },
       { status: 400 }
     );
   }
@@ -55,6 +60,7 @@ export async function POST(request: NextRequest) {
   if (!apiToken) {
     return NextResponse.json(
       {
+        success: false,
         error:
           'CLICKUP_API_TOKEN is not configured on the server. Add it in Vercel Environment Variables to post directly to ClickUp.',
       },
@@ -73,7 +79,7 @@ export async function POST(request: NextRequest) {
         },
         body: JSON.stringify({
           comment_text: commentText,
-          notify_all: false,
+          notify_all: notifyAll,
         }),
         cache: 'no-store',
         signal: AbortSignal.timeout(15000),
@@ -98,23 +104,29 @@ export async function POST(request: NextRequest) {
 
       return NextResponse.json(
         {
+          success: false,
           error: `ClickUp rejected the comment (HTTP ${response.status})${errDetail ? `: ${errDetail}` : ''}.`,
         },
-        { status: response.status >= 400 && response.status < 600 ? response.status : 502 }
+        {
+          status:
+            response.status >= 400 && response.status < 600
+              ? response.status
+              : 502,
+        }
       );
     }
 
     const data = (await response.json()) as {
       id?: string | number;
       hist_id?: string;
-      date?: number;
+      date?: number | string;
     };
 
     return NextResponse.json(
       {
         success: true,
         commentId: data.id !== undefined ? String(data.id) : undefined,
-        postedAt: new Date().toISOString(),
+        date: data.date ?? Date.now(),
       },
       { status: 200 }
     );
@@ -123,7 +135,7 @@ export async function POST(request: NextRequest) {
       error instanceof Error ? error.message : 'Unknown network error';
     console.error(`[ClickUp] POST /task/${taskId}/comment failed: ${message}`);
     return NextResponse.json(
-      { error: `Failed to reach ClickUp API: ${message}` },
+      { success: false, error: `Failed to reach ClickUp API: ${message}` },
       { status: 502 }
     );
   }

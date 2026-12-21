@@ -21,9 +21,9 @@ const GEMINI_FALLBACK_MODELS = [
 
 const SYSTEM_PROMPT = `You are a senior AV & ELV field service documentation specialist.
 A field technician will give you a single "whole story" voice dictation or raw text note covering their entire site visit from start to finish.
-Automatically detect the input language—Cantonese (zh-HK), Traditional Chinese, Simplified Chinese, English, or mixed Cantonese/Chinese-English code-switching—without needing any language parameter.
+Automatically detect the input language (including English, mixed-language dictation, or non-English notes) without needing any language parameter.
 
-Summarize and map the story into clean, concise, natural professional English suitable for a client-facing AV field service report.
+Summarize and map the story into clean, concise, natural professional English suitable for a client-facing AV field service report. Every field in your JSON response MUST be written strictly in English with zero non-English or Chinese characters.
 
 Return STRICT JSON ONLY (no markdown code fences) matching this exact schema:
 {
@@ -58,7 +58,7 @@ Return STRICT JSON ONLY (no markdown code fences) matching this exact schema:
 }
 
 Strict Rules:
-1. Auto-detect input language and translate/summarize into polished, concise, professional English. Preserve exact equipment make/model numbers, room names, colleague names, and addresses accurately.
+1. Auto-detect input language and translate/summarize EVERY field strictly into polished, concise, professional English with zero Chinese or non-English characters. Preserve exact equipment make/model numbers, room names, colleague names, and addresses accurately.
 2. Keep findings and actionsTaken clean, non-redundant bullet strings. Prefix each action in actionsTaken with a short bold-ready category like "DSP / Audio: ..." or "Cabling & Terminations: ...".
 3. Do NOT put testing/handover inside actionsTaken—put all testing verification and client handover details in testingAndHandover.
 4. Put ANY mentioned follow-up visits, pending parts, monitoring, or colleague handoffs (e.g., "tell Daniel to...", "need Walter to check...") into followUpItems with the colleague's name in assignee. Return [] if the job is fully complete with no follow-ups.
@@ -119,40 +119,12 @@ function parseDurationHeuristic(text: string): number | null {
     return Number(minOnlyMatch[1]);
   }
 
-  const zhNumMap: Record<string, number> = {
-    一: 1,
-    兩: 2,
-    二: 2,
-    三: 3,
-    四: 4,
-    五: 5,
-    六: 6,
-    七: 7,
-    八: 8,
-  };
-
-  const zhHrMatch =
-    /([一兩二三四五六七八]|\d+(?:\.\d+)?)\s*個?(半)?(?:鐘頭?|小時)/.exec(text);
-  if (zhHrMatch) {
-    const rawNum = zhHrMatch[1] ?? '';
-    const base = zhNumMap[rawNum] ?? Number(rawNum);
-    if (!Number.isNaN(base)) {
-      const half = zhHrMatch[2] ? 30 : 0;
-      return Math.round(base * 60 + half);
-    }
-  }
-
-  const zhMinMatch = /(\d+)\s*分鐘/.exec(text);
-  if (zhMinMatch) {
-    return Number(zhMinMatch[1]);
-  }
-
   return null;
 }
 
 function extractColleagueAssignee(text: string): string {
   const match =
-    /(?:叫|俾|畀|搵|比|assign(?:ed)?\s*to|for|ask|tell|have)\s+([A-Z][a-z]{2,18})\b/.exec(
+    /(?:assign(?:ed)?\s*to|for|ask|tell|have)\s+([A-Z][a-z]{2,18})\b/.exec(
       text
     );
   if (match && match[1]) return match[1].trim();
@@ -168,31 +140,25 @@ function extractColleagueAssignee(text: string): string {
 
 function inferActionCategory(segment: string): string {
   if (
-    /(?:dsp|q-sys|biamp|audio|mic|shure|speaker|echo|aec|dante|收音咪|喇叭|回音)/i.test(
-      segment
-    )
+    /(?:dsp|q-sys|biamp|audio|mic|shure|speaker|echo|aec|dante)/i.test(segment)
   ) {
     return 'Audio / DSP';
   }
   if (
-    /(?:hdmi|matrix|display|tv|projector|led|novastar|video|screen|黑畫面|投影機|畫面)/i.test(
+    /(?:hdmi|matrix|display|tv|projector|led|novastar|video|screen)/i.test(
       segment
     )
   ) {
     return 'Video / Display';
   }
   if (
-    /(?:crestron|extron|touch\s*panel|control|firmware|code|program|設定|更新)/i.test(
+    /(?:crestron|extron|touch\s*panel|control|firmware|code|program)/i.test(
       segment
     )
   ) {
     return 'Control / Configuration';
   }
-  if (
-    /(?:cable|usb-c|cat6|wiring|terminat|rack|antenna|rf|線|走線|天線)/i.test(
-      segment
-    )
-  ) {
+  if (/(?:cable|usb-c|cat6|wiring|terminat|rack|antenna|rf)/i.test(segment)) {
     return 'Cabling & Hardware';
   }
   return 'AV System Service';
@@ -205,9 +171,7 @@ function runLocalHeuristicParser(
   const normalizedInput = stripExistingMarkdownScaffolding(transcript);
   const cleaned = normalizedInput.replace(/\s+/g, ' ').trim();
   const segments = normalizedInput
-    .split(
-      /(?:[。！？!?;\n]+|(?:\.\s+)|(?:，(?=\s*(?:另外|跟住|然後|需要|建議|之後|下次|同埋|已經|到達|去到))))/
-    )
+    .split(/(?:[!?;\n]+|(?:\.\s+))/)
     .map((s) => s.trim())
     .filter((s) => s.length > 1);
 
@@ -220,17 +184,17 @@ function runLocalHeuristicParser(
   const quoteItems: ParsedQuoteItem[] = [];
 
   const arrivalRegex =
-    /(?:到達|去到|到場|一開始|on arrival|arrived|upon arrival|client reported|reported that)/i;
+    /(?:on arrival|arrived|upon arrival|client reported|reported that)/i;
   const hardwareChangeRegex =
-    /(?:replaced|installed|mounted|decommissioned|swapped|new unit|安裝咗|換咗|更換咗|拆除咗)/i;
+    /(?:replaced|installed|mounted|decommissioned|swapped|new unit)/i;
   const findingRegex =
-    /(?:問題|故障|壞|冇聲|無聲|回音|斷線|干擾|黑畫面|閃|發現|檢查咗|接觸不良|issue|fault|echo|dropout|intermittent|failed|broken|defect|shift|noise|symptom|found|root cause)/i;
+    /(?:issue|fault|echo|dropout|intermittent|failed|broken|defect|shift|noise|symptom|found|root cause|loose|misconfigured|black screen)/i;
   const testingRegex =
-    /(?:測試|驗證|正常|交接|handover|verified|tested|confirmed|walkthrough|sign-?off|operational)/i;
+    /(?:handover|verified|tested|confirmed|walkthrough|sign-?off|operational)/i;
   const followUpRegex =
-    /(?:跟進|下次|再返去|安排|預約|覆檢|確認|線路圖|平面圖|pending|follow[\s-]?up|next visit|schedule|check again|revisit|return visit|monitoring|todo|need to)/i;
+    /(?:pending|follow[\s-]?up|next visit|schedule|check again|revisit|return visit|monitoring|todo|need to)/i;
   const quoteRegex =
-    /(?:報價|建議換|建議更換|建議升級|加裝|升級|quote|upgrade|recommend|propose|replace.*with|new\s+(?:mic|cable|switch|dsp|display|camera))/i;
+    /(?:quote|quoting|upgrade|recommend|propose|replace.*with|new\s+(?:mic|cable|switch|dsp|display|camera))/i;
 
   const locationPrefix =
     taskContext?.siteLocation?.split(',')[0]?.trim() ||
@@ -241,7 +205,7 @@ function runLocalHeuristicParser(
   for (const seg of segments) {
     const cleanSeg = seg.replace(/^Testing\s*&\s*handover:\s*/i, '').trim();
     if (!cleanSeg) continue;
-    const key = cleanSeg.toLowerCase().replace(/[.。]+$/, '');
+    const key = cleanSeg.toLowerCase().replace(/\.+$/, '');
     if (seen.has(key)) continue;
     seen.add(key);
 
@@ -262,7 +226,7 @@ function runLocalHeuristicParser(
     }
 
     if (quoteRegex.test(cleanSeg)) {
-      const qtyMatch = /(\d+)\s*(?:條|隻|個|套|pcs|units?|sets?|m\b)/i.exec(
+      const qtyMatch = /(\d+)\s*(?:pcs|units?|sets?|m\b|replacement\b|shure\b)/i.exec(
         cleanSeg
       );
       const qty = qtyMatch && Number(qtyMatch[1]) > 0 ? Number(qtyMatch[1]) : 1;

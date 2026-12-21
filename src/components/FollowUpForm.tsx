@@ -100,13 +100,13 @@ export function FollowUpForm({
             id="followup-heading"
             className="flex items-center gap-2 text-base font-bold text-slate-900"
           >
-            <span>4. Follow-Up Actions (跟進事項)</span>
+            <span>4. Follow-Up Actions</span>
             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
               {items.length}
             </span>
           </h2>
           <p className="text-xs text-slate-500">
-            Track next-visit checklist items, owners, due dates, and linked floor plans / schematics.
+            Track next-visit checklist items, owners, due dates, and linked floor plans / system schematics.
           </p>
         </div>
 
@@ -240,7 +240,7 @@ export function FollowUpForm({
                   {diagrams.length > 0 && (
                     <div className="pt-1">
                       <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                        Link Floor Plan / Schematic (關聯平面圖或線路圖):
+                        Link Floor Plan / System Schematic:
                       </span>
                       <div className="flex flex-wrap gap-1.5">
                         {diagrams.map((diagram, dIdx) => {

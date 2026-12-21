@@ -43,7 +43,7 @@ import type {
 
 type ActiveTab = 'tasks' | 'editor' | 'history';
 
-const DEFAULT_LANG = process.env.NEXT_PUBLIC_SPEECH_LANG || 'zh-HK';
+const DEFAULT_LANG = process.env.NEXT_PUBLIC_SPEECH_LANG || 'en-US';
 const USERS_LIST_STORAGE_KEY = 'clickup_voice_report_users_v2';
 const ACTIVE_USER_STORAGE_KEY = 'clickup_voice_report_active_user_v2';
 
@@ -876,9 +876,14 @@ export default function HomePage() {
         autoSaveOnCopy={modalAutoSave}
         onClose={() => setPreviewModalReport(null)}
         onSaveReport={handleSaveCurrentReport}
-        onPostedToClickUp={(title) =>
-          showToast(`Posted report to ClickUp task: ${title}`)
-        }
+        onPostedToClickUp={async (updatedReport) => {
+          const saved = await historyState.saveToHistory(updatedReport);
+          if (saved.id === report.id) {
+            setReport(saved);
+          }
+          setPreviewModalReport(saved);
+          showToast('Posted to ClickUp Task Activity');
+        }}
       />
 
       {/* Toast Notification */}

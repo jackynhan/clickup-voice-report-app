@@ -152,6 +152,7 @@ export interface ServiceReport {
   followUps: FollowUpItem[];
   quoteItems: QuoteItem[];
   quoteHandoffSummary: string;
+  postedToClickUpAt?: string;
   createdAt: string;
   updatedAt: string;
 }

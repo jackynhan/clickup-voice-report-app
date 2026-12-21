@@ -117,7 +117,7 @@ class IndexedDBReportRepository implements ReportHistoryRepository {
     const record: ServiceReport = {
       ...report,
       createdAt: report.createdAt || now,
-      updatedAt: now,
+      updatedAt: report.updatedAt || now,
     };
 
     if (!isBrowserIndexedDBAvailable()) {
