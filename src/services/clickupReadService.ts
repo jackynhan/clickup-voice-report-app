@@ -36,6 +36,7 @@ interface ClickUpRawTask {
   list?: { name?: string };
   assignees?: ClickUpRawAssignee[];
   due_date?: string | null;
+  date_updated?: string | null;
   url?: string;
   tags?: Array<{ name?: string }>;
   custom_fields?: ClickUpRawCustomField[];
@@ -322,6 +323,7 @@ export interface FetchAssignedTasksOptions {
   technicianKey?: string;
   userIdOverride?: string;
   search?: string;
+  includeClosed?: boolean;
   includeDebug?: boolean;
 }
 
@@ -391,7 +393,13 @@ async function fetchSafeClickUpAccountDiagnostics(
 export async function fetchAssignedClickUpTasks(
   options: FetchAssignedTasksOptions = {}
 ): Promise<ClickUpTasksResponse> {
-  const { technicianKey, userIdOverride, search, includeDebug } = options;
+  const {
+    technicianKey,
+    userIdOverride,
+    search,
+    includeClosed = false,
+    includeDebug,
+  } = options;
   const cleanUserIdOverride = userIdOverride?.trim() || '';
   const rosterState = loadServerTechnicianRoster();
   const publicTechnicians = rosterState.roster.map(toPublicTechnicianOption);
@@ -541,9 +549,25 @@ export async function fetchAssignedClickUpTasks(
     };
   }
 
+  // Guard: detect if the Workspace/Team ID was accidentally entered as a ClickUp User ID
+  if (effectiveTech.clickupUserId === teamId) {
+    return {
+      tasks: [],
+      source: 'unconfigured',
+      selectedTechnician: selectedPublic,
+      technicians: publicTechnicians,
+      defaultTechnicianKey: rosterState.defaultKey,
+      configurationRequired: true,
+      totalFetched: 0,
+      pagesFetched: 0,
+      fetchedAt,
+      notice: `"${effectiveTech.clickupUserId}" is your ClickUp Workspace / Team ID, not a personal ClickUp User ID. Open the top-right user menu and enter your personal numeric ClickUp User ID (e.g., 89329348 for Jacky).`,
+    };
+  }
+
   // Case 3: Paginated ClickUp API v2 query strictly scoped to this single technician's clickupUserId.
-  // Uses literal unencoded `assignees[]=<id>`, `subtasks=true`, `include_closed=true`,
-  // and `order_by=updated&reverse=true` so newly created tasks and all status types appear reliably.
+  // Uses literal unencoded `assignees[]=<id>`, `subtasks=true`, `order_by=updated` (newest first),
+  // and `include_closed=${includeClosed}` so active tasks (including "Test") appear immediately at the top.
   const seenIds = new Set<string>();
   const allStrictlyAssigned: ClickUpRawTask[] = [];
   let pagesFetched = 0;
@@ -557,9 +581,8 @@ export async function fetchAssignedClickUpTasks(
       const queryString = [
         `assignees[]=${encodeURIComponent(effectiveTech.clickupUserId)}`,
         'subtasks=true',
-        'include_closed=true',
+        `include_closed=${includeClosed ? 'true' : 'false'}`,
         'order_by=updated',
-        'reverse=true',
         `page=${page}`,
       ].join('&');
       lastQueryUsed = queryString;
@@ -637,8 +660,15 @@ export async function fetchAssignedClickUpTasks(
       }
     }
 
+    // Sort newest updated tasks first so newly created/active tasks always appear at the top
+    allStrictlyAssigned.sort((a, b) => {
+      const timeA = Number(a.date_updated || 0);
+      const timeB = Number(b.date_updated || 0);
+      return timeB - timeA;
+    });
+
     console.info(
-      `[ClickUp] user=${effectiveTech.clickupUserId} status=${lastHttpStatus} pages=${pagesFetched} raw=${rawTasksCount} matched=${allStrictlyAssigned.length}`
+      `[ClickUp] user=${effectiveTech.clickupUserId} includeClosed=${includeClosed} status=${lastHttpStatus} pages=${pagesFetched} raw=${rawTasksCount} matched=${allStrictlyAssigned.length}`
     );
 
     const mapped = allStrictlyAssigned.map(mapRawTask);

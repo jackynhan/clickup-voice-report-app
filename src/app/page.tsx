@@ -47,7 +47,7 @@ const ACTIVE_USER_STORAGE_KEY = 'clickup_voice_report_active_user_v2';
 const DEFAULT_PRIMARY_USER: UserProfile = {
   id: 'jacky',
   name: 'Jacky',
-  clickupUserId: '36838791',
+  clickupUserId: '89329348',
   serverConfigured: true,
 };
 
@@ -66,8 +66,11 @@ function readStoredUsers(): UserProfile[] | null {
       const name = typeof obj.name === 'string' ? obj.name.trim() : '';
       let clickupUserId =
         typeof obj.clickupUserId === 'string' ? obj.clickupUserId.trim() : '';
-      // Heal stale localStorage entries where Jacky had an empty ClickUp User ID
-      if (id === 'jacky' && !clickupUserId) {
+      // Heal stale localStorage entries where Jacky had a blank ID or the Workspace Team ID (36838791)
+      if (
+        id === 'jacky' &&
+        (!clickupUserId || clickupUserId === '36838791')
+      ) {
         clickupUserId = DEFAULT_PRIMARY_USER.clickupUserId;
       }
       if (id && name) {
@@ -109,6 +112,7 @@ export default function HomePage() {
   const [activeUserId, setActiveUserId] = useState<string>(
     DEFAULT_PRIMARY_USER.id
   );
+  const [includeClosedTasks, setIncludeClosedTasks] = useState(false);
   const [usersHydrated, setUsersHydrated] = useState(false);
   const [hadLocalUserList, setHadLocalUserList] = useState(false);
 
@@ -131,7 +135,8 @@ export default function HomePage() {
 
   const tasksState = useAssignedClickUpTasks(
     activeUser.id,
-    activeUser.clickupUserId
+    activeUser.clickupUserId,
+    includeClosedTasks
   );
   const historyState = useServiceHistory();
 
@@ -581,10 +586,12 @@ export default function HomePage() {
             source={tasksState.source}
             activeTechnicianName={activeUser.name}
             configurationRequired={tasksState.configurationRequired}
+            includeClosed={includeClosedTasks}
             notice={tasksState.notice}
             loading={tasksState.loading}
             error={tasksState.error}
             selectedTaskId={report.taskId}
+            onToggleIncludeClosed={setIncludeClosedTasks}
             onRefresh={() => void tasksState.refresh()}
             onSelectTask={handleSelectTask}
             onStartBlankReport={handleStartBlankReport}

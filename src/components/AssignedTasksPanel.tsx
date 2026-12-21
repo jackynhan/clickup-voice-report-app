@@ -27,10 +27,12 @@ interface AssignedTasksPanelProps {
   source: 'clickup' | 'mock' | 'unconfigured';
   activeTechnicianName: string;
   configurationRequired: boolean;
+  includeClosed: boolean;
   notice: string | null;
   loading: boolean;
   error: string | null;
   selectedTaskId: string | null;
+  onToggleIncludeClosed: (next: boolean) => void;
   onRefresh: () => void;
   onSelectTask: (task: ClickUpTask) => void;
   onStartBlankReport: () => void;
@@ -113,10 +115,12 @@ export function AssignedTasksPanel({
   source,
   activeTechnicianName,
   configurationRequired,
+  includeClosed,
   notice,
   loading,
   error,
   selectedTaskId,
+  onToggleIncludeClosed,
   onRefresh,
   onSelectTask,
   onStartBlankReport,
@@ -369,7 +373,17 @@ export function AssignedTasksPanel({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label className="inline-flex min-h-[30px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100">
+                  <input
+                    id="toggle-include-closed"
+                    type="checkbox"
+                    checked={includeClosed}
+                    onChange={(e) => onToggleIncludeClosed(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                  />
+                  <span>Include Closed</span>
+                </label>
                 <span className="font-medium tabular-nums text-slate-500">
                   Showing{' '}
                   <strong className="text-slate-900">

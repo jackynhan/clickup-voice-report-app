@@ -10,12 +10,15 @@ export async function GET(request: NextRequest) {
     request.nextUrl.searchParams.get('technician') ?? undefined;
   const userIdOverride =
     request.nextUrl.searchParams.get('userId') ?? undefined;
+  const includeClosed =
+    request.nextUrl.searchParams.get('includeClosed') === 'true';
   const includeDebug = request.nextUrl.searchParams.get('debug') === '1';
 
   const result = await fetchAssignedClickUpTasks({
     technicianKey,
     userIdOverride,
     search,
+    includeClosed,
     includeDebug,
   });
 

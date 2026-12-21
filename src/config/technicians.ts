@@ -24,7 +24,7 @@ export interface TechnicianRosterState {
  * or server-side via CLICKUP_TECHNICIAN_MAP_JSON.
  */
 const BASELINE_ROSTER: ServerTechnicianRecord[] = [
-  { key: 'jacky', name: 'Jacky', clickupUserId: '36838791' },
+  { key: 'jacky', name: 'Jacky', clickupUserId: '89329348' },
 ];
 
 function normalizeKey(raw: string): string {
