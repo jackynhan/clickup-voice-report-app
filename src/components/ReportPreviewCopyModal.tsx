@@ -10,14 +10,16 @@ import {
   FileCode2,
   FileText,
   Loader2,
+  Paperclip,
   RefreshCw,
   Save,
   Send,
+  Upload,
   X,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { formatServiceReport } from '@/services/reportFormatter';
-import type { ServiceReport } from '@/types';
+import type { PhotoAttachment, ServiceReport } from '@/types';
 
 interface ReportPreviewCopyModalProps {
   open: boolean;
@@ -29,6 +31,65 @@ interface ReportPreviewCopyModalProps {
 }
 
 type PreviewTab = 'rendered' | 'markdown' | 'plaintext';
+
+interface FailedAttachmentUpload {
+  id: string;
+  fileName: string;
+  error: string;
+}
+
+function dataUrlToBlob(dataUrl: string, fallbackMime: string): Blob {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Attachment data is malformed.');
+  }
+  const header = dataUrl.slice(0, commaIdx);
+  const base64 = dataUrl.slice(commaIdx + 1);
+  const mimeMatch = /^data:([^;]+);base64/i.exec(header);
+  const mimeType = mimeMatch?.[1] || fallbackMime || 'image/jpeg';
+
+  const binary = window.atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+function inferExtension(photo: PhotoAttachment): string {
+  const mime = (photo.mimeType || '').toLowerCase();
+  if (mime === 'image/jpeg' || mime === 'image/jpg') return 'jpg';
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/webp') return 'webp';
+  if (mime === 'image/gif') return 'gif';
+  if (mime === 'application/pdf') return 'pdf';
+
+  const nameMatch = /\.([a-zA-Z0-9]{2,5})$/.exec(photo.fileName || '');
+  return nameMatch?.[1]?.toLowerCase() || 'jpg';
+}
+
+function buildClickUpAttachmentFileName(
+  photo: PhotoAttachment,
+  indexInCategory: number
+): string {
+  const prefix =
+    photo.category === 'floor_plan'
+      ? 'Floor-Plan'
+      : photo.category === 'system_schematic'
+        ? 'System-Schematic'
+        : 'OnSite-Photo';
+
+  const rawDetail = (photo.label || photo.caption || '').trim();
+  const slug = rawDetail
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '')
+    .slice(0, 48);
+
+  const ext = inferExtension(photo);
+  return slug
+    ? `${prefix}-${indexInCategory + 1}_${slug}.${ext}`
+    : `${prefix}-${indexInCategory + 1}.${ext}`;
+}
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (
@@ -77,9 +138,15 @@ export function ReportPreviewCopyModal({
   const [saving, setSaving] = useState(false);
 
   const [postingToClickUp, setPostingToClickUp] = useState(false);
+  const [postingPhaseLabel, setPostingPhaseLabel] = useState<string>('');
   const [localPostedAt, setLocalPostedAt] = useState<string | null>(null);
+  const [localUploadedIds, setLocalUploadedIds] = useState<string[]>([]);
+  const [lastUploadedCount, setLastUploadedCount] = useState<number>(0);
   const [justPostedBanner, setJustPostedBanner] = useState(false);
   const [postError, setPostError] = useState<string | null>(null);
+  const [failedAttachments, setFailedAttachments] = useState<
+    FailedAttachmentUpload[]
+  >([]);
 
   const formatted = useMemo(() => {
     if (!report) return null;
@@ -91,9 +158,13 @@ export function ReportPreviewCopyModal({
       setCopiedType(null);
       setSavedConfirmed(false);
       setPostingToClickUp(false);
+      setPostingPhaseLabel('');
       setLocalPostedAt(null);
+      setLocalUploadedIds([]);
+      setLastUploadedCount(0);
       setJustPostedBanner(false);
       setPostError(null);
+      setFailedAttachments([]);
     }
   }, [open]);
 
@@ -114,8 +185,13 @@ export function ReportPreviewCopyModal({
         new Date(effectivePostedAt).getTime() + 1000
   );
 
-  const activeCommentText =
-    tab === 'plaintext' ? formatted.plainText : formatted.markdown;
+  const uploadedIdSet = new Set<string>([
+    ...(report.uploadedClickUpAttachmentIds ?? []),
+    ...localUploadedIds,
+  ]);
+  const pendingAttachments = report.photos.filter(
+    (photo) => !uploadedIdSet.has(photo.id)
+  );
 
   const triggerSave = async (targetReport: ServiceReport = report) => {
     if (!onSaveReport) return;
@@ -141,6 +217,75 @@ export function ReportPreviewCopyModal({
     }
   };
 
+  const uploadAttachmentsToClickUp = async (
+    taskId: string,
+    targets: PhotoAttachment[]
+  ): Promise<{
+    succeededIds: string[];
+    failures: FailedAttachmentUpload[];
+  }> => {
+    const succeededIds: string[] = [];
+    const failures: FailedAttachmentUpload[] = [];
+
+    // Compute per-category 0-based index across the full report.photos list
+    const categoryIndexes = new Map<string, number>();
+    const categoryCounts: Record<string, number> = {};
+    for (const p of report.photos) {
+      const idx = categoryCounts[p.category] ?? 0;
+      categoryIndexes.set(p.id, idx);
+      categoryCounts[p.category] = idx + 1;
+    }
+
+    for (let i = 0; i < targets.length; i += 1) {
+      const photo = targets[i];
+      if (!photo) continue;
+      const uploadName = buildClickUpAttachmentFileName(
+        photo,
+        categoryIndexes.get(photo.id) ?? i
+      );
+      setPostingPhaseLabel(
+        `Uploading attachments (${i + 1}/${targets.length})...`
+      );
+
+      try {
+        const blob = dataUrlToBlob(photo.dataUrl, photo.mimeType);
+        const formData = new FormData();
+        formData.append('taskId', taskId);
+        formData.append('fileName', uploadName);
+        formData.append('file', blob, uploadName);
+
+        const response = await fetch('/api/clickup/upload-attachment', {
+          method: 'POST',
+          body: formData,
+        });
+
+        const data = (await response.json().catch(() => ({}))) as {
+          success?: boolean;
+          error?: string;
+        };
+
+        if (!response.ok || !data.success) {
+          throw new Error(
+            data.error || `Upload failed (HTTP ${response.status}).`
+          );
+        }
+
+        succeededIds.push(photo.id);
+      } catch (err) {
+        failures.push({
+          id: photo.id,
+          fileName: uploadName,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Attachment upload failed.',
+        });
+      }
+    }
+
+    return { succeededIds, failures };
+  };
+
   const handlePostToClickUp = async (allowRepost = false) => {
     if (!hasRealClickUpTask || !report.taskId || postingToClickUp) {
       return;
@@ -150,15 +295,18 @@ export function ReportPreviewCopyModal({
     }
 
     setPostingToClickUp(true);
+    setPostingPhaseLabel('Posting report...');
     setPostError(null);
+    setFailedAttachments([]);
 
     try {
+      // Always send clean plain text with zero raw Markdown syntax to ClickUp
       const response = await fetch('/api/clickup/post-comment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           taskId: report.taskId,
-          commentText: activeCommentText,
+          commentText: formatted.plainText,
           notifyAll: false,
         }),
       });
@@ -177,13 +325,38 @@ export function ReportPreviewCopyModal({
       }
 
       const postedIso = new Date().toISOString();
+      const existingUploaded = Array.from(uploadedIdSet);
+      const attachmentsToUpload = report.photos.filter(
+        (photo) => !uploadedIdSet.has(photo.id)
+      );
+
+      let newlyUploadedIds: string[] = [];
+      let uploadFailures: FailedAttachmentUpload[] = [];
+
+      if (attachmentsToUpload.length > 0) {
+        const uploadResult = await uploadAttachmentsToClickUp(
+          report.taskId,
+          attachmentsToUpload
+        );
+        newlyUploadedIds = uploadResult.succeededIds;
+        uploadFailures = uploadResult.failures;
+      }
+
+      const mergedUploadedIds = Array.from(
+        new Set([...existingUploaded, ...newlyUploadedIds])
+      );
+
       const updatedReport: ServiceReport = {
         ...report,
         postedToClickUpAt: postedIso,
+        uploadedClickUpAttachmentIds: mergedUploadedIds,
         updatedAt: postedIso,
       };
 
       setLocalPostedAt(postedIso);
+      setLocalUploadedIds(mergedUploadedIds);
+      setLastUploadedCount(newlyUploadedIds.length);
+      setFailedAttachments(uploadFailures);
       setJustPostedBanner(true);
       setSavedConfirmed(true);
 
@@ -200,6 +373,55 @@ export function ReportPreviewCopyModal({
       );
     } finally {
       setPostingToClickUp(false);
+      setPostingPhaseLabel('');
+    }
+  };
+
+  const handleUploadPendingAttachmentsOnly = async () => {
+    if (
+      !hasRealClickUpTask ||
+      !report.taskId ||
+      postingToClickUp ||
+      pendingAttachments.length === 0
+    ) {
+      return;
+    }
+
+    setPostingToClickUp(true);
+    setPostError(null);
+    setFailedAttachments([]);
+
+    try {
+      const { succeededIds, failures } = await uploadAttachmentsToClickUp(
+        report.taskId,
+        pendingAttachments
+      );
+
+      const mergedUploadedIds = Array.from(
+        new Set([...Array.from(uploadedIdSet), ...succeededIds])
+      );
+
+      setLocalUploadedIds(mergedUploadedIds);
+      setLastUploadedCount(succeededIds.length);
+      setFailedAttachments(failures);
+
+      if (succeededIds.length > 0) {
+        setJustPostedBanner(true);
+        const updatedReport: ServiceReport = {
+          ...report,
+          postedToClickUpAt: effectivePostedAt ?? new Date().toISOString(),
+          uploadedClickUpAttachmentIds: mergedUploadedIds,
+          updatedAt: report.updatedAt,
+        };
+        if (onPostedToClickUp) {
+          await onPostedToClickUp(updatedReport);
+        } else if (onSaveReport) {
+          await triggerSave(updatedReport);
+        }
+      }
+    } finally {
+      setPostingToClickUp(false);
+      setPostingPhaseLabel('');
     }
   };
 
@@ -247,7 +469,7 @@ export function ReportPreviewCopyModal({
               Report Preview, Copy &amp; Post
             </h2>
             <p className="text-xs text-slate-500">
-              Copy to paste anywhere, or post directly to the linked ClickUp task activity.
+              Copy Markdown or Plain Text, or post clean Plain Text + attachments directly to ClickUp.
             </p>
           </div>
 
@@ -320,7 +542,7 @@ export function ReportPreviewCopyModal({
                   }
                   className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
                 />
-                <span>Append Attachments</span>
+                <span>Append Attachments List</span>
               </label>
             )}
             {isPosted && (
@@ -356,8 +578,35 @@ export function ReportPreviewCopyModal({
             >
               <Check className="h-4 w-4 shrink-0 text-emerald-600" />
               <span>
-                Posted to ClickUp Task Activity and recorded in Service History.
+                {lastUploadedCount > 0
+                  ? `Posted plain-text report and uploaded ${lastUploadedCount} ${lastUploadedCount === 1 ? 'attachment' : 'attachments'} to ClickUp Task Activity.`
+                  : 'Posted plain-text report to ClickUp Task Activity and recorded in Service History.'}
               </span>
+            </div>
+          )}
+
+          {failedAttachments.length > 0 && (
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 space-y-1.5"
+            >
+              <div className="flex items-start gap-2 font-semibold">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  Report comment was posted, but {failedAttachments.length}{' '}
+                  {failedAttachments.length === 1
+                    ? 'attachment failed'
+                    : 'attachments failed'}{' '}
+                  to upload:
+                </span>
+              </div>
+              <ul className="list-disc pl-6 space-y-0.5 text-[11px] text-amber-900">
+                {failedAttachments.map((f) => (
+                  <li key={f.id}>
+                    <strong>{f.fileName}:</strong> {f.error}
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 
@@ -385,7 +634,7 @@ export function ReportPreviewCopyModal({
         {/* Sticky Action Footer */}
         <div className="border-t border-slate-200 bg-slate-50 px-4 py-3 pb-safe sm:px-5 space-y-2">
           {/* Primary Direct ClickUp Post Action */}
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <div className="flex flex-col gap-2 sm:flex-row">
               <button
                 id="btn-post-to-clickup"
@@ -396,7 +645,7 @@ export function ReportPreviewCopyModal({
                   hasRealClickUpTask
                     ? isPosted
                       ? 'Already posted to ClickUp Task Activity'
-                      : 'Post this report directly to the linked ClickUp task activity'
+                      : 'Post clean plain-text report and upload attached photos/diagrams to ClickUp'
                     : 'Link a ClickUp task to post directly.'
                 }
                 className={cn(
@@ -411,20 +660,58 @@ export function ReportPreviewCopyModal({
                 {postingToClickUp ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Posting...</span>
+                    <span>{postingPhaseLabel || 'Posting...'}</span>
                   </>
                 ) : isPosted ? (
                   <>
                     <Check className="h-4 w-4 text-emerald-600" />
-                    <span>Posted</span>
+                    <span>
+                      Posted
+                      {uploadedIdSet.size > 0
+                        ? ` (${uploadedIdSet.size} ${uploadedIdSet.size === 1 ? 'Attachment' : 'Attachments'} Uploaded)`
+                        : ''}
+                    </span>
                   </>
                 ) : (
                   <>
                     <Send className="h-4 w-4" />
-                    <span>Post to Task Activity</span>
+                    <span>
+                      Post to Task Activity
+                      {pendingAttachments.length > 0
+                        ? ` (+${pendingAttachments.length} ${pendingAttachments.length === 1 ? 'File' : 'Files'})`
+                        : ''}
+                    </span>
                   </>
                 )}
               </button>
+
+              {isPosted &&
+                pendingAttachments.length > 0 &&
+                hasRealClickUpTask && (
+                  <button
+                    id="btn-upload-pending-attachments"
+                    type="button"
+                    onClick={() => void handleUploadPendingAttachmentsOnly()}
+                    disabled={postingToClickUp}
+                    className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 text-sm font-bold text-white shadow-xs transition hover:bg-amber-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {postingToClickUp ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>{postingPhaseLabel || 'Uploading...'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="h-4 w-4" />
+                        <span>
+                          {failedAttachments.length > 0
+                            ? `Retry Failed (${pendingAttachments.length})`
+                            : `Upload ${pendingAttachments.length} New ${pendingAttachments.length === 1 ? 'File' : 'Files'}`}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                )}
 
               {isPosted && editedSinceLastPost && hasRealClickUpTask && (
                 <button
@@ -437,7 +724,7 @@ export function ReportPreviewCopyModal({
                   {postingToClickUp ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>Posting...</span>
+                      <span>{postingPhaseLabel || 'Posting...'}</span>
                     </>
                   ) : (
                     <>
@@ -449,11 +736,30 @@ export function ReportPreviewCopyModal({
               )}
             </div>
 
-            {!hasRealClickUpTask && (
+            {!hasRealClickUpTask ? (
               <p className="text-center text-xs text-slate-500">
                 Link a ClickUp task to post directly.
               </p>
-            )}
+            ) : !isPosted ? (
+              <p className="flex items-center justify-center gap-1.5 text-center text-[11px] text-slate-500">
+                {pendingAttachments.length > 0 ? (
+                  <>
+                    <Paperclip className="h-3 w-3 shrink-0 text-slate-400" />
+                    <span>
+                      Posts clean plain text (no Markdown symbols) and automatically uploads {pendingAttachments.length}{' '}
+                      {pendingAttachments.length === 1
+                        ? 'photo/diagram'
+                        : 'photos/diagrams'}{' '}
+                      to ClickUp.
+                    </span>
+                  </>
+                ) : (
+                  <span>
+                    Posts clean plain text (no raw Markdown symbols) to the linked ClickUp task activity.
+                  </span>
+                )}
+              </p>
+            ) : null}
           </div>
 
           {/* Copy & Save Row */}

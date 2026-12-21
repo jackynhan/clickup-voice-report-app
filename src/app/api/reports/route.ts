@@ -60,6 +60,11 @@ export async function POST(request: NextRequest) {
     quoteItems: Array.isArray(report.quoteItems) ? report.quoteItems : [],
     quoteHandoffSummary: report.quoteHandoffSummary ?? '',
     postedToClickUpAt: report.postedToClickUpAt,
+    uploadedClickUpAttachmentIds: Array.isArray(
+      report.uploadedClickUpAttachmentIds
+    )
+      ? report.uploadedClickUpAttachmentIds
+      : undefined,
     createdAt: report.createdAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };

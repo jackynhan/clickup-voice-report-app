@@ -377,23 +377,57 @@ function dedupeStrings(items: string[]): string[] {
   return out;
 }
 
-function markdownToPlainText(md: string): string {
-  return md
-    .replace(/\r\n/g, '\n')
-    .replace(/^##\s+(.+)$/gm, (_, heading: string) => {
-      const clean = heading.replace(/\*\*/g, '').trim().toUpperCase();
-      return `${clean}\n${'='.repeat(clean.length)}`;
-    })
-    .replace(/^###\s+(.+)$/gm, (_, heading: string) => {
-      return heading.replace(/\*\*/g, '').trim().toUpperCase();
-    })
-    .replace(/^---$/gm, '------------------------------------------------------------')
-    .replace(/\*\*(.+?)\*\*/g, '$1')
+/**
+ * Strips raw Markdown tokens (##, ###, **, ---, *, backticks) so text posted to
+ * ClickUp's literal comment_text field always renders cleanly as plain text.
+ */
+export function sanitizePlainTextLine(input: string): string {
+  return input
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
-    .replace(/^\*\s+/gm, '- ')
+    .replace(/\*/g, '')
+    .replace(/^\s*-{3,}\s*$/gm, '')
+    .replace(/-{3,}/g, '-')
+    .replace(/[–—]/g, '-')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function sanitizeClickUpCommentText(raw: string): string {
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      out.push('');
+      continue;
+    }
+    if (/^-{3,}$/.test(trimmed) || /^={3,}$/.test(trimmed)) {
+      continue;
+    }
+
+    const isBullet = /^\s*[-*+•]\s+/.test(rawLine);
+    const strippedHeading = trimmed.replace(/^#{1,6}\s*/, '');
+    const strippedBullet = isBullet
+      ? strippedHeading.replace(/^[-*+•]\s+/, '')
+      : strippedHeading;
+    const clean = sanitizePlainTextLine(strippedBullet);
+
+    if (!clean) continue;
+    out.push(isBullet ? `- ${clean}` : clean);
+  }
+
+  return out
+    .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+
+const HANDOVER_LABEL_REGEX =
+  /^\*?\*?testing,\s*verification\s*&\s*(?:client\s*)?handover:\*?\*?\s*/i;
 
 export function formatServiceReport(
   report: ServiceReport,
@@ -432,6 +466,11 @@ export function formatServiceReport(
       ? `${report.startTime} – ${report.endTime}`
       : report.startTime || report.endTime || 'N/A';
 
+  const plainTimeRange =
+    report.startTime && report.endTime
+      ? `${report.startTime} - ${report.endTime}`
+      : report.startTime || report.endTime || 'N/A';
+
   const clientProjectParts = [
     report.clientName.trim(),
     report.taskTitle.trim() || report.projectName.trim(),
@@ -444,6 +483,7 @@ export function formatServiceReport(
   const dateLine = report.serviceDate.trim() || 'N/A';
 
   const blocks: string[] = [];
+  const plainSections: string[] = [];
 
   blocks.push(
     [
@@ -454,6 +494,17 @@ export function formatServiceReport(
       `* **Prepared By:** ${preparedBy}`,
       `* **Client / Project:** ${clientProjectLine}`,
       `* **Location:** ${locationLine}`,
+    ].join('\n')
+  );
+
+  plainSections.push(
+    [
+      'SERVICE REPORT',
+      `Date: ${sanitizePlainTextLine(dateLine)}`,
+      `Time: ${sanitizePlainTextLine(plainTimeRange)}`,
+      `Prepared By: ${sanitizePlainTextLine(preparedBy)}`,
+      `Client / Project: ${sanitizePlainTextLine(clientProjectLine)}`,
+      `Location: ${sanitizePlainTextLine(locationLine)}`,
     ].join('\n')
   );
 
@@ -479,6 +530,17 @@ export function formatServiceReport(
         ...equipmentBullets.map((item) => `* ${item}`),
       ].join('\n')
     );
+
+    const plainEquipment = equipmentBullets
+      .map((item) => sanitizePlainTextLine(item))
+      .filter(Boolean);
+    if (plainEquipment.length > 0) {
+      plainSections.push(
+        ['EQUIPMENT SUMMARY', ...plainEquipment.map((item) => `- ${item}`)].join(
+          '\n'
+        )
+      );
+    }
   }
 
   // 3. Key Findings & Troubleshooting (Required)
@@ -487,12 +549,25 @@ export function formatServiceReport(
     ...(!parsed.hasStrictHeadings ? parsed.unstructuredBullets : []),
   ]);
 
+  const effectiveFindings =
+    findingsBullets.length > 0
+      ? findingsBullets
+      : ['Initial site check and diagnostic review performed.'];
+
   blocks.push(
     [
       '### **Key Findings & Troubleshooting**',
-      ...(findingsBullets.length > 0
-        ? findingsBullets.map((item) => `* ${item}`)
-        : ['* Initial site check and diagnostic review performed.']),
+      ...effectiveFindings.map((item) => `* ${item}`),
+    ].join('\n')
+  );
+
+  plainSections.push(
+    [
+      'KEY FINDINGS & TROUBLESHOOTING',
+      ...effectiveFindings
+        .map((item) => sanitizePlainTextLine(item))
+        .filter(Boolean)
+        .map((item) => `- ${item}`),
     ].join('\n')
   );
 
@@ -502,7 +577,7 @@ export function formatServiceReport(
   );
 
   const hasHandoverBullet = actionsBullets.some((line) =>
-    /testing,\s*verification\s*&\s*client\s*handover/i.test(line)
+    /testing,\s*verification\s*&\s*(?:client\s*)?handover/i.test(line)
   );
 
   if (actionsBullets.length === 0) {
@@ -511,17 +586,18 @@ export function formatServiceReport(
     );
   }
 
+  const defaultStatusNote =
+    report.serviceStatus === 'completed'
+      ? 'Completed functional verification and system checks; confirmed operational and handed over to client.'
+      : report.serviceStatus === 'pending_parts'
+        ? 'Completed interim functional checks; system remains pending replacement hardware as noted below.'
+        : report.serviceStatus === 'monitoring'
+          ? 'Completed functional verification; system handed over under client monitoring.'
+          : 'Completed interim testing and updated client on required follow-up steps.';
+
   if (!hasHandoverBullet) {
-    const statusNote =
-      report.serviceStatus === 'completed'
-        ? 'Completed functional verification and system checks; confirmed operational and handed over to client.'
-        : report.serviceStatus === 'pending_parts'
-          ? 'Completed interim functional checks; system remains pending replacement hardware as noted below.'
-          : report.serviceStatus === 'monitoring'
-            ? 'Completed functional verification; system handed over under client monitoring.'
-            : 'Completed interim testing and updated client on required follow-up steps.';
     actionsBullets.push(
-      `**Testing, Verification & Client Handover:** ${statusNote}`
+      `**Testing, Verification & Client Handover:** ${defaultStatusNote}`
     );
   }
 
@@ -529,6 +605,40 @@ export function formatServiceReport(
     ['### **Actions Taken**', ...actionsBullets.map((item) => `* ${item}`)].join(
       '\n'
     )
+  );
+
+  // Separate plain-text ACTIONS TAKEN and TESTING, VERIFICATION & HANDOVER sections
+  const plainActionBullets: string[] = [];
+  const plainHandoverBullets: string[] = [];
+
+  for (const item of actionsBullets) {
+    if (HANDOVER_LABEL_REGEX.test(item)) {
+      const stripped = sanitizePlainTextLine(
+        item.replace(HANDOVER_LABEL_REGEX, '')
+      );
+      if (stripped) plainHandoverBullets.push(stripped);
+    } else {
+      const clean = sanitizePlainTextLine(item);
+      if (clean) plainActionBullets.push(clean);
+    }
+  }
+
+  if (plainActionBullets.length > 0) {
+    plainSections.push(
+      ['ACTIONS TAKEN', ...plainActionBullets.map((item) => `- ${item}`)].join(
+        '\n'
+      )
+    );
+  }
+
+  plainSections.push(
+    [
+      'TESTING, VERIFICATION & HANDOVER',
+      ...(plainHandoverBullets.length > 0
+        ? plainHandoverBullets
+        : [sanitizePlainTextLine(defaultStatusNote)]
+      ).map((item) => `- ${item}`),
+    ].join('\n')
   );
 
   // 5. Follow-Up Action Items (Optional — prefer structured form items to avoid duplicating Markdown notes)
@@ -571,6 +681,18 @@ export function formatServiceReport(
         ...allFollowUps.map((item) => `* ${item}`),
       ].join('\n')
     );
+
+    const plainFollowUps = allFollowUps
+      .map((item) => sanitizePlainTextLine(item))
+      .filter(Boolean);
+    if (plainFollowUps.length > 0) {
+      plainSections.push(
+        [
+          'FOLLOW-UP ACTION ITEMS',
+          ...plainFollowUps.map((item) => `- ${item}`),
+        ].join('\n')
+      );
+    }
   }
 
   // Optional Attachments Index (off by default to preserve strict template)
@@ -579,26 +701,43 @@ export function formatServiceReport(
     (onsitePhotos.length > 0 || floorPlans.length > 0 || schematics.length > 0)
   ) {
     const attLines: string[] = ['### **Attachments Reference**'];
+    const plainAttLines: string[] = ['ATTACHMENTS REFERENCE'];
+
     onsitePhotos.forEach((photo, idx) => {
+      const desc = photo.caption.trim() || 'No caption';
       attLines.push(
-        `* **On-Site Photo #${idx + 1}:** ${photo.caption.trim() || 'No caption'} (\`${photo.fileName}\`, ${formatAttachmentSize(photo.sizeBytes)})`
+        `* **On-Site Photo #${idx + 1}:** ${desc} (\`${photo.fileName}\`, ${formatAttachmentSize(photo.sizeBytes)})`
+      );
+      plainAttLines.push(
+        `- On-Site Photo #${idx + 1}: ${sanitizePlainTextLine(desc)} (${sanitizePlainTextLine(photo.fileName)}, ${formatAttachmentSize(photo.sizeBytes)})`
       );
     });
     floorPlans.forEach((fp, idx) => {
+      const desc = fp.caption.trim() || 'No description';
+      const ref = getDiagramReferenceLabel(fp, idx);
       attLines.push(
-        `* **Floor Plan ${getDiagramReferenceLabel(fp, idx)}:** ${fp.caption.trim() || 'No description'} (\`${fp.fileName}\`)`
+        `* **Floor Plan ${ref}:** ${desc} (\`${fp.fileName}\`)`
+      );
+      plainAttLines.push(
+        `- Floor Plan ${sanitizePlainTextLine(ref)}: ${sanitizePlainTextLine(desc)} (${sanitizePlainTextLine(fp.fileName)})`
       );
     });
     schematics.forEach((sch, idx) => {
+      const desc = sch.caption.trim() || 'No description';
+      const ref = getDiagramReferenceLabel(sch, idx);
       attLines.push(
-        `* **System Schematic ${getDiagramReferenceLabel(sch, idx)}:** ${sch.caption.trim() || 'No description'} (\`${sch.fileName}\`)`
+        `* **System Schematic ${ref}:** ${desc} (\`${sch.fileName}\`)`
+      );
+      plainAttLines.push(
+        `- System Schematic ${sanitizePlainTextLine(ref)}: ${sanitizePlainTextLine(desc)} (${sanitizePlainTextLine(sch.fileName)})`
       );
     });
     blocks.push(attLines.join('\n'));
+    plainSections.push(plainAttLines.join('\n'));
   }
 
   const markdown = blocks.join('\n\n---\n\n');
-  const plainText = markdownToPlainText(markdown);
+  const plainText = sanitizeClickUpCommentText(plainSections.join('\n\n'));
 
   return {
     markdown,

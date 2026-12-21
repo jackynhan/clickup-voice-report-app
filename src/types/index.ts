@@ -153,6 +153,7 @@ export interface ServiceReport {
   quoteItems: QuoteItem[];
   quoteHandoffSummary: string;
   postedToClickUpAt?: string;
+  uploadedClickUpAttachmentIds?: string[];
   createdAt: string;
   updatedAt: string;
 }

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { sanitizeClickUpCommentText } from '@/services/reportFormatter';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -23,8 +24,9 @@ export async function POST(request: NextRequest) {
   }
 
   const taskId = typeof body.taskId === 'string' ? body.taskId.trim() : '';
-  const commentText =
+  const rawCommentText =
     typeof body.commentText === 'string' ? body.commentText.trim() : '';
+  const commentText = sanitizeClickUpCommentText(rawCommentText);
   const notifyAll =
     typeof body.notifyAll === 'boolean' ? body.notifyAll : false;
 
