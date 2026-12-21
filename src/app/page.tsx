@@ -605,10 +605,10 @@ export default function HomePage() {
             </div>
             <div className="min-w-0">
               <h1 className="truncate text-sm font-bold tracking-tight text-slate-900 sm:text-base">
-                ClickUp Voice Service Report
+                P.S.R.D. Report Generator
               </h1>
               <p className="truncate text-[11px] text-slate-500">
-                AV Field Reporting · ClickUp Sync
+                Field Service Reporting · ClickUp Sync
               </p>
             </div>
           </div>

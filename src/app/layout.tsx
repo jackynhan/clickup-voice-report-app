@@ -16,9 +16,10 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'ClickUp Voice Service Report | Field AV Reporting',
+  title: 'P.S.R.D. Report Generator',
+  applicationName: 'P.S.R.D. Report Generator',
   description:
-    'Mobile-first voice-to-report web application for field AV & service technicians. Pull assigned ClickUp tasks, dictate service notes, attach photos, floor plans, and system schematics, and copy or post structured reports.',
+    'P.S.R.D. Report Generator — mobile-first field service report generator with ClickUp integration. Pull assigned ClickUp tasks, dictate visit notes, attach photos, floor plans, and system schematics, and post reports directly to ClickUp.',
 };
 
 export const viewport: Viewport = {
