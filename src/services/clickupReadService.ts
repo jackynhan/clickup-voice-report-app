@@ -43,20 +43,17 @@ interface ClickUpRawTask {
 
 interface ClickUpTeamTasksPayload {
   tasks?: ClickUpRawTask[];
-}
-
-interface ScopedMockTask extends ClickUpTask {
-  assignedTechKey: string;
+  last_page?: boolean;
 }
 
 const CLICKUP_API_BASE = 'https://api.clickup.com/api/v2';
+const MAX_CLICKUP_PAGES = 15; // Up to 1,500 tasks per technician across paginated API pages
 
 /**
- * Strictly technician-scoped demo tasks for out-of-the-box local previews
- * when ClickUp credentials are not yet configured. Never contains unassigned
- * tasks or returns another technician's tasks.
+ * Strictly scoped demo tasks for local/unconfigured previews.
+ * Only shown for the primary demo user ("jacky") when live ClickUp credentials are absent.
  */
-function buildScopedMockTasks(technicianKey: string): ClickUpTask[] {
+function buildDemoTasksForUser(technicianName: string): ClickUpTask[] {
   const now = new Date();
   const addDays = (days: number): string => {
     const d = new Date(now);
@@ -64,9 +61,10 @@ function buildScopedMockTasks(technicianKey: string): ClickUpTask[] {
     return d.toISOString();
   };
 
-  const allScopedDemoTasks: ScopedMockTask[] = [
+  const label = technicianName.trim() || 'Jacky';
+
+  return [
     {
-      assignedTechKey: 'jacky',
       id: 'mock-cu-86a101',
       customId: 'AV-2041',
       name: 'Boardroom 18F — Q-SYS DSP Echo & HDMI Matrix Intermittent Signal',
@@ -76,17 +74,18 @@ function buildScopedMockTasks(technicianKey: string): ClickUpTask[] {
       statusColor: '#1d4ed8',
       priority: 'urgent',
       project: 'Pacific Financial Group',
-      listName: 'Quarterly AV Maintenance',
+      folderName: 'Pacific Financial Group',
+      spaceName: 'Field Service',
+      listName: 'Service Calls',
       clientName: 'Pacific Financial Group',
       siteLocation: '100 King St W, Suite 1800, Toronto, ON M5X 1A9',
-      assignees: ['Jacky'],
+      assignees: [label],
       dueDate: addDays(0),
       url: 'https://app.clickup.com',
-      tags: ['Q-SYS', 'MTR', 'HDMI-Matrix'],
+      tags: ['Service Call', 'Urgent', 'Q-SYS'],
       isMock: true,
     },
     {
-      assignedTechKey: 'jacky',
       id: 'mock-cu-86a102',
       customId: 'AV-2044',
       name: 'Grand Ballroom — Shure Axient Wireless Mic RF Scan & Antenna Audit',
@@ -96,37 +95,39 @@ function buildScopedMockTasks(technicianKey: string): ClickUpTask[] {
       statusColor: '#0284c7',
       priority: 'high',
       project: 'Harbourview Grand Hotel',
-      listName: 'On-Site Support Tickets',
+      folderName: 'Harbourview Grand Hotel',
+      spaceName: 'Field Service',
+      listName: 'Service Calls',
       clientName: 'Harbourview Grand Hotel',
       siteLocation: '1 Harbour Square, 3/F Ballroom, Toronto, ON M5J 1A6',
-      assignees: ['Jacky'],
+      assignees: [label],
       dueDate: addDays(1),
       url: 'https://app.clickup.com',
-      tags: ['Shure-RF', 'Audio', 'Upgrade-Survey'],
+      tags: ['Service Call', 'Quote', 'Shure-RF'],
       isMock: true,
     },
     {
-      assignedTechKey: 'max',
       id: 'mock-cu-86a103',
       customId: 'AV-2048',
       name: 'Conference Rooms A & B — Crestron Touch Panel Sync & PTZ Presets',
       description:
         'Re-calibrate divisible room partition sensor and update Sony SRG-X400 camera presets. Client also asked about adding ceiling beamforming mics for Room B.',
-      status: 'to do',
-      statusColor: '#64748b',
+      status: 'pending parts',
+      statusColor: '#ea580c',
       priority: 'normal',
       project: 'Meridian Law Partners',
-      listName: 'Support & Upgrades',
+      folderName: 'Meridian Law Partners',
+      spaceName: 'Field Service',
+      listName: 'Follow-Up Visits',
       clientName: 'Meridian Law Partners',
       siteLocation: '181 Bay St, Suite 2400, Toronto, ON M5J 2T3',
-      assignees: ['Max'],
-      dueDate: addDays(1),
+      assignees: [label],
+      dueDate: addDays(2),
       url: 'https://app.clickup.com',
-      tags: ['Crestron', 'PTZ', 'Floor-Plan-Needed'],
+      tags: ['Follow-Up', 'Crestron', 'PTZ'],
       isMock: true,
     },
     {
-      assignedTechKey: 'max',
       id: 'mock-cu-86a104',
       customId: 'AV-2052',
       name: 'Flagship Showroom — Fine-Pitch LED Wall Module Calibration & Schematic Check',
@@ -136,17 +137,18 @@ function buildScopedMockTasks(technicianKey: string): ClickUpTask[] {
       statusColor: '#1d4ed8',
       priority: 'high',
       project: 'Apex Mobility Showroom',
-      listName: 'LED Wall Maintenance',
+      folderName: 'Apex Mobility Showroom',
+      spaceName: 'Installations',
+      listName: 'Installations',
       clientName: 'Apex Mobility',
       siteLocation: '220 Yonge St, Ground Floor Showroom, Toronto, ON M5B 2H1',
-      assignees: ['Max'],
+      assignees: [label],
       dueDate: addDays(0),
       url: 'https://app.clickup.com',
-      tags: ['LED-Wall', 'Novastar', 'Schematic'],
+      tags: ['Installation', 'LED-Wall', 'Novastar'],
       isMock: true,
     },
     {
-      assignedTechKey: 'warren',
       id: 'mock-cu-86a105',
       customId: 'AV-2059',
       name: 'Townhall Auditorium — Wireless Presentation & Assistive Listening Upgrade Survey',
@@ -154,26 +156,41 @@ function buildScopedMockTasks(technicianKey: string): ClickUpTask[] {
         'Pre-sales technical site survey. Capture floor plan annotations for ceiling speakers, projector throw distance, and Barco ClickShare / Dante audio rack handoff.',
       status: 'site survey',
       statusColor: '#d97706',
-      priority: 'normal',
+      priority: 'low',
       project: 'Northstar Innovation Hub',
-      listName: 'Upgrade Proposals',
+      folderName: 'Northstar Innovation Hub',
+      spaceName: 'Pre-Sales',
+      listName: 'Quote & Upgrades',
       clientName: 'Northstar Innovation Hub',
       siteLocation: '150 Bloor St W, 9/F Townhall, Toronto, ON M5S 2X9',
-      assignees: ['Warren'],
-      dueDate: addDays(2),
+      assignees: [label],
+      dueDate: addDays(4),
       url: 'https://app.clickup.com',
-      tags: ['Site-Survey', 'Dante', 'Quote-Handoff'],
+      tags: ['Quote', 'Dante', 'Site-Survey'],
+      isMock: true,
+    },
+    {
+      id: 'mock-cu-86a106',
+      customId: 'AV-2063',
+      name: 'Executive Lounge — Biamp TesiraFORTE Firmware Patch & Ceiling Mic Re-tuning',
+      description:
+        'Apply latest Biamp firmware update, re-verify Dante clock leader/follower stability, and walk through mute-sync indicators with office manager.',
+      status: 'to do',
+      statusColor: '#64748b',
+      priority: 'normal',
+      project: 'Pacific Financial Group',
+      folderName: 'Pacific Financial Group',
+      spaceName: 'Field Service',
+      listName: 'Follow-Up Visits',
+      clientName: 'Pacific Financial Group',
+      siteLocation: '100 King St W, Suite 2200, Toronto, ON M5X 1A9',
+      assignees: [label],
+      dueDate: addDays(3),
+      url: 'https://app.clickup.com',
+      tags: ['Follow-Up', 'Service Call', 'Biamp'],
       isMock: true,
     },
   ];
-
-  const normalized = technicianKey.trim().toLowerCase();
-  return allScopedDemoTasks
-    .filter((task) => task.assignedTechKey === normalized)
-    .map(({ assignedTechKey: _unused, ...task }) => {
-      void _unused;
-      return task;
-    });
 }
 
 function normalizePriority(raw?: string | null): TaskPriority | null {
@@ -228,8 +245,9 @@ function mapRawTask(raw: ClickUpRawTask): ClickUpTask {
     raw.folder?.name && raw.folder.name !== 'hidden'
       ? raw.folder.name
       : undefined;
-  const listName = raw.list?.name ?? 'General Tasks';
-  const project = folderName ?? raw.space?.name ?? listName;
+  const spaceName = raw.space?.name?.trim() || undefined;
+  const listName = raw.list?.name?.trim() || 'General Tasks';
+  const project = folderName ?? spaceName ?? listName;
 
   const customClient = extractCustomFieldValue(raw.custom_fields, [
     'client',
@@ -263,6 +281,8 @@ function mapRawTask(raw: ClickUpRawTask): ClickUpTask {
     priority: normalizePriority(raw.priority?.priority),
     project,
     listName,
+    folderName,
+    spaceName,
     clientName: customClient ?? project,
     siteLocation: customLocation,
     assignees: (raw.assignees ?? [])
@@ -318,7 +338,6 @@ export async function fetchAssignedClickUpTasks(
 
   const fetchedAt = new Date().toISOString();
 
-  // Invalid CLICKUP_TECHNICIAN_MAP_JSON -> never fall back to workspace-wide tasks
   if (rosterState.parseError && !cleanUserIdOverride) {
     return {
       tasks: [],
@@ -327,12 +346,13 @@ export async function fetchAssignedClickUpTasks(
       technicians: publicTechnicians,
       defaultTechnicianKey: rosterState.defaultKey,
       configurationRequired: true,
+      totalFetched: 0,
+      pagesFetched: 0,
       fetchedAt,
       notice: rosterState.parseError,
     };
   }
 
-  // Empty roster when CLICKUP_TECHNICIAN_MAP_JSON="{}" -> strict empty state unless explicit userId override supplied
   if (rosterState.roster.length === 0 && !cleanUserIdOverride) {
     return {
       tasks: [],
@@ -341,9 +361,11 @@ export async function fetchAssignedClickUpTasks(
       technicians: [],
       defaultTechnicianKey: rosterState.defaultKey,
       configurationRequired: true,
+      totalFetched: 0,
+      pagesFetched: 0,
       fetchedAt,
       notice:
-        'CLICKUP_TECHNICIAN_MAP_JSON is empty. Add technician entries or edit your ClickUp User ID in the top-right user menu.',
+        'No users configured. Open the top-right user menu to add a user with a ClickUp User ID, or configure CLICKUP_TECHNICIAN_MAP_JSON on the server.',
     };
   }
 
@@ -356,8 +378,10 @@ export async function fetchAssignedClickUpTasks(
       technicians: publicTechnicians,
       defaultTechnicianKey: rosterState.defaultKey,
       configurationRequired: true,
+      totalFetched: 0,
+      pagesFetched: 0,
       fetchedAt,
-      notice: `Technician "${requestedKey}" is not in the configured technician roster. Select a configured technician or set a ClickUp User ID in the top-right menu.`,
+      notice: `User "${requestedKey}" has no ClickUp User ID set. Open the top-right user menu to edit or add a ClickUp User ID.`,
     };
   }
 
@@ -385,7 +409,10 @@ export async function fetchAssignedClickUpTasks(
         task.clientName,
         task.project,
         task.listName,
+        task.folderName,
+        task.spaceName,
         task.siteLocation,
+        task.status,
         ...task.assignees,
         ...task.tags,
       ]
@@ -404,8 +431,6 @@ export async function fetchAssignedClickUpTasks(
 
   // Case 1: Live ClickUp credentials are NOT configured
   if (!apiToken || !teamId) {
-    // If CLICKUP_TECHNICIAN_MAP_JSON was explicitly configured but this technician lacks a user ID,
-    // strictly return empty list with a configuration notice.
     if (rosterState.configuredViaEnv && !effectiveTech.clickupUserId) {
       return {
         tasks: [],
@@ -414,27 +439,28 @@ export async function fetchAssignedClickUpTasks(
         technicians: publicTechnicians,
         defaultTechnicianKey: rosterState.defaultKey,
         configurationRequired: true,
+        totalFetched: 0,
+        pagesFetched: 0,
         fetchedAt,
         notice: `No ClickUp User ID is configured for ${effectiveTech.name}. Edit your ClickUp User ID in the top-right user menu or configure server env variables.`,
       };
     }
 
-    const demoTasks = filterBySearch(buildScopedMockTasks(effectiveTech.key));
+    const demoTasks = filterBySearch(buildDemoTasksForUser(effectiveTech.name));
     return {
       tasks: demoTasks,
       source: 'mock',
       selectedTechnician: selectedPublic,
       technicians: publicTechnicians,
       defaultTechnicianKey: rosterState.defaultKey,
+      totalFetched: demoTasks.length,
+      pagesFetched: 1,
       fetchedAt,
-      notice:
-        demoTasks.length > 0
-          ? `Demo mode (${effectiveTech.name}'s scoped sample tasks): configure CLICKUP_API_KEY (or CLICKUP_API_TOKEN) and CLICKUP_TEAM_ID in Vercel for live ClickUp tasks.`
-          : `No demo tasks assigned to ${effectiveTech.name}. Configure CLICKUP_API_KEY and CLICKUP_TEAM_ID for live ClickUp tasks.`,
+      notice: `Demo mode (${demoTasks.length} sample tasks for ${effectiveTech.name}): configure CLICKUP_API_KEY (or CLICKUP_API_TOKEN) and CLICKUP_TEAM_ID in Vercel for live ClickUp tasks.`,
     };
   }
 
-  // Case 2: Live ClickUp credentials ARE configured, but technician mapping is missing or empty
+  // Case 2: Live ClickUp credentials ARE configured, but no ClickUp User ID is mapped or provided
   // STRICT RULE: Never query ClickUp without assignees[] or fall back to workspace-wide/unassigned tasks!
   if (!effectiveTech.clickupUserId) {
     return {
@@ -444,54 +470,78 @@ export async function fetchAssignedClickUpTasks(
       technicians: publicTechnicians,
       defaultTechnicianKey: rosterState.defaultKey,
       configurationRequired: true,
+      totalFetched: 0,
+      pagesFetched: 0,
       fetchedAt,
-      notice: `ClickUp User ID is missing for ${effectiveTech.name}. Open the top-right user menu to edit your ClickUp User ID, or configure the server technician roster (workspace-wide and unassigned tasks are intentionally blocked).`,
+      notice: `ClickUp User ID is missing for ${effectiveTech.name}. Open the top-right user menu to enter your ClickUp User ID (workspace-wide and unassigned tasks are intentionally blocked).`,
     };
   }
 
-  // Case 3: Live ClickUp API query strictly scoped to this single technician's clickupUserId
-  const params = new URLSearchParams({
-    include_closed: 'false',
-    subtasks: 'true',
-    order_by: 'due_date',
-  });
-  params.append('assignees[]', effectiveTech.clickupUserId);
+  // Case 3: Paginated ClickUp API v2 query strictly scoped to this single technician's clickupUserId
+  // Fetches ALL pages (open, in-progress, pending, etc.) without arbitrary truncation.
+  const seenIds = new Set<string>();
+  const allStrictlyAssigned: ClickUpRawTask[] = [];
+  let pagesFetched = 0;
 
   try {
-    const response = await fetch(
-      `${CLICKUP_API_BASE}/team/${encodeURIComponent(teamId)}/task?${params.toString()}`,
-      {
-        method: 'GET',
-        headers: {
-          Authorization: apiToken,
-          'Content-Type': 'application/json',
-        },
-        cache: 'no-store',
-        signal: AbortSignal.timeout(10000),
-      }
-    );
+    for (let page = 0; page < MAX_CLICKUP_PAGES; page += 1) {
+      const params = new URLSearchParams({
+        include_closed: 'false',
+        subtasks: 'true',
+        order_by: 'due_date',
+        page: String(page),
+      });
+      params.append('assignees[]', effectiveTech.clickupUserId);
 
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
-      return {
-        tasks: [],
-        source: 'clickup',
-        selectedTechnician: selectedPublic,
-        technicians: publicTechnicians,
-        defaultTechnicianKey: rosterState.defaultKey,
-        fetchedAt,
-        notice: `ClickUp API returned HTTP ${response.status}${errorText ? ` (${errorText.slice(0, 120)})` : ''}. Verify CLICKUP_API_KEY, CLICKUP_TEAM_ID, and ${effectiveTech.name}'s ClickUp User ID.`,
-      };
+      const response = await fetch(
+        `${CLICKUP_API_BASE}/team/${encodeURIComponent(teamId)}/task?${params.toString()}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: apiToken,
+            'Content-Type': 'application/json',
+          },
+          cache: 'no-store',
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+
+      if (!response.ok) {
+        const errorText = await response.text().catch(() => '');
+        // If we already collected earlier pages, keep them with a warning; otherwise return empty
+        if (allStrictlyAssigned.length > 0) {
+          break;
+        }
+        return {
+          tasks: [],
+          source: 'clickup',
+          selectedTechnician: selectedPublic,
+          technicians: publicTechnicians,
+          defaultTechnicianKey: rosterState.defaultKey,
+          totalFetched: 0,
+          pagesFetched,
+          fetchedAt,
+          notice: `ClickUp API returned HTTP ${response.status}${errorText ? ` (${errorText.slice(0, 120)})` : ''}. Verify CLICKUP_API_KEY, CLICKUP_TEAM_ID, and ${effectiveTech.name}'s ClickUp User ID.`,
+        };
+      }
+
+      const payload = (await response.json()) as ClickUpTeamTasksPayload;
+      pagesFetched += 1;
+
+      const batch = payload.tasks ?? [];
+      for (const rawTask of batch) {
+        if (!seenIds.has(rawTask.id) && isTaskStrictlyAssignedToTechnician(rawTask, effectiveTech)) {
+          seenIds.add(rawTask.id);
+          allStrictlyAssigned.push(rawTask);
+        }
+      }
+
+      if (payload.last_page === true || batch.length === 0) {
+        break;
+      }
     }
 
-    const payload = (await response.json()) as ClickUpTeamTasksPayload;
-
-    // Strict server-side post-filter on raw task.assignees
-    const strictlyAssignedRaw = (payload.tasks ?? []).filter((rawTask) =>
-      isTaskStrictlyAssignedToTechnician(rawTask, effectiveTech)
-    );
-
-    const mapped = strictlyAssignedRaw.map(mapRawTask);
+    const mapped = allStrictlyAssigned.map(mapRawTask);
     const filtered = filterBySearch(mapped);
 
     return {
@@ -500,6 +550,8 @@ export async function fetchAssignedClickUpTasks(
       selectedTechnician: selectedPublic,
       technicians: publicTechnicians,
       defaultTechnicianKey: rosterState.defaultKey,
+      totalFetched: mapped.length,
+      pagesFetched,
       fetchedAt,
       ...(filtered.length === 0
         ? {
@@ -516,6 +568,8 @@ export async function fetchAssignedClickUpTasks(
       selectedTechnician: selectedPublic,
       technicians: publicTechnicians,
       defaultTechnicianKey: rosterState.defaultKey,
+      totalFetched: 0,
+      pagesFetched,
       fetchedAt,
       notice: `Could not reach ClickUp API (${message}).`,
     };

@@ -10,6 +10,8 @@ export interface ClickUpTask {
   priority: TaskPriority | null;
   project: string;
   listName: string;
+  folderName?: string;
+  spaceName?: string;
   clientName: string;
   siteLocation?: string;
   assignees: string[];
@@ -25,9 +27,11 @@ export interface PublicTechnicianOption {
   configured: boolean;
 }
 
-export interface LocalTechnicianOverride {
+export interface UserProfile {
+  id: string;
   name: string;
   clickupUserId: string;
+  serverConfigured?: boolean;
 }
 
 export interface ClickUpTasksResponse {
@@ -37,6 +41,8 @@ export interface ClickUpTasksResponse {
   technicians: PublicTechnicianOption[];
   defaultTechnicianKey: string;
   configurationRequired?: boolean;
+  totalFetched?: number;
+  pagesFetched?: number;
   fetchedAt: string;
   notice?: string;
 }

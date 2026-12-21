@@ -31,59 +31,85 @@ import { createEmptyReport } from '@/services/reportFormatter';
 import type {
   ClickUpTask,
   FollowUpItem,
-  LocalTechnicianOverride,
   QuoteItem,
   ServiceReport,
   SuggestedFollowUp,
   SuggestedQuoteItem,
+  UserProfile,
 } from '@/types';
 
 type ActiveTab = 'tasks' | 'editor' | 'history';
 
 const DEFAULT_LANG = process.env.NEXT_PUBLIC_SPEECH_LANG || 'zh-HK';
-const TECH_PREF_STORAGE_KEY = 'clickup_voice_report_selected_tech_v1';
-const USER_PROFILES_STORAGE_KEY = 'clickup_voice_report_user_profiles_v1';
+const USERS_LIST_STORAGE_KEY = 'clickup_voice_report_users_v2';
+const ACTIVE_USER_STORAGE_KEY = 'clickup_voice_report_active_user_v2';
 
-function readStoredProfileOverrides(): Record<string, LocalTechnicianOverride> {
-  if (typeof window === 'undefined') return {};
+const DEFAULT_PRIMARY_USER: UserProfile = {
+  id: 'jacky',
+  name: 'Jacky',
+  clickupUserId: '',
+  serverConfigured: false,
+};
+
+function readStoredUsers(): UserProfile[] | null {
+  if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(USER_PROFILES_STORAGE_KEY);
-    if (!raw) return {};
+    const raw = window.localStorage.getItem(USERS_LIST_STORAGE_KEY);
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {};
-    }
-    const clean: Record<string, LocalTechnicianOverride> = {};
-    for (const [key, value] of Object.entries(
-      parsed as Record<string, unknown>
-    )) {
-      if (value && typeof value === 'object' && !Array.isArray(value)) {
-        const entry = value as { name?: unknown; clickupUserId?: unknown };
-        const name = typeof entry.name === 'string' ? entry.name.trim() : '';
-        const clickupUserId =
-          typeof entry.clickupUserId === 'string'
-            ? entry.clickupUserId.trim()
-            : '';
-        if (name || clickupUserId) {
-          clean[key.toLowerCase()] = { name, clickupUserId };
-        }
+    if (!Array.isArray(parsed)) return null;
+    const clean: UserProfile[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const id = typeof obj.id === 'string' ? obj.id.trim().toLowerCase() : '';
+      const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+      const clickupUserId =
+        typeof obj.clickupUserId === 'string' ? obj.clickupUserId.trim() : '';
+      if (id && name) {
+        clean.push({
+          id,
+          name,
+          clickupUserId,
+          serverConfigured: Boolean(obj.serverConfigured),
+        });
       }
     }
-    return clean;
+    return clean.length > 0 ? clean : null;
   } catch {
-    return {};
+    return null;
+  }
+}
+
+function saveStoredUsers(users: UserProfile[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(USERS_LIST_STORAGE_KEY, JSON.stringify(users));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function saveStoredActiveUserId(userId: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ACTIVE_USER_STORAGE_KEY, userId);
+  } catch {
+    // Ignore storage errors
   }
 }
 
 export default function HomePage() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('tasks');
-  const [selectedTechnicianKey, setSelectedTechnicianKey] =
-    useState<string>('jacky');
-  const [profileOverrides, setProfileOverrides] = useState<
-    Record<string, LocalTechnicianOverride>
-  >({});
+  const [users, setUsers] = useState<UserProfile[]>([DEFAULT_PRIMARY_USER]);
+  const [activeUserId, setActiveUserId] = useState<string>(
+    DEFAULT_PRIMARY_USER.id
+  );
+  const [usersHydrated, setUsersHydrated] = useState(false);
+  const [hadLocalUserList, setHadLocalUserList] = useState(false);
+
   const [report, setReport] = useState<ServiceReport>(() =>
-    createEmptyReport(undefined, 'Jacky', DEFAULT_LANG)
+    createEmptyReport(undefined, DEFAULT_PRIMARY_USER.name, DEFAULT_LANG)
   );
   const [draftHydrated, setDraftHydrated] = useState(false);
   const [previewModalReport, setPreviewModalReport] =
@@ -91,30 +117,19 @@ export default function HomePage() {
   const [modalAutoSave, setModalAutoSave] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
 
-  const activeUserIdOverride =
-    profileOverrides[selectedTechnicianKey]?.clickupUserId || '';
+  const activeUser = useMemo(() => {
+    return (
+      users.find((u) => u.id === activeUserId) ??
+      users[0] ??
+      DEFAULT_PRIMARY_USER
+    );
+  }, [users, activeUserId]);
 
   const tasksState = useAssignedClickUpTasks(
-    selectedTechnicianKey,
-    activeUserIdOverride
+    activeUser.id,
+    activeUser.clickupUserId
   );
   const historyState = useServiceHistory();
-
-  const activeTechnicianName = useMemo(() => {
-    const overrideName = profileOverrides[selectedTechnicianKey]?.name?.trim();
-    if (overrideName) return overrideName;
-    return (
-      tasksState.selectedTechnician?.name ||
-      tasksState.technicians.find((t) => t.key === selectedTechnicianKey)
-        ?.name ||
-      'Jacky'
-    );
-  }, [
-    profileOverrides,
-    selectedTechnicianKey,
-    tasksState.selectedTechnician,
-    tasksState.technicians,
-  ]);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -126,40 +141,82 @@ export default function HomePage() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Restore saved technician preference, local profile overrides, and active draft on mount
+  // Hydrate persisted user list, active user ID, and active report draft on mount
   useEffect(() => {
-    const storedOverrides = readStoredProfileOverrides();
-    setProfileOverrides(storedOverrides);
+    const storedUsers = readStoredUsers();
+    let initialUsers = [DEFAULT_PRIMARY_USER];
+    if (storedUsers && storedUsers.length > 0) {
+      initialUsers = storedUsers;
+      setHadLocalUserList(true);
+    }
+    setUsers(initialUsers);
 
-    let preferredTechKey = 'jacky';
+    let initialActiveId = initialUsers[0]?.id ?? DEFAULT_PRIMARY_USER.id;
     try {
-      const savedTech = window.localStorage.getItem(TECH_PREF_STORAGE_KEY);
-      if (savedTech && savedTech.trim()) {
-        preferredTechKey = savedTech.trim().toLowerCase();
-        setSelectedTechnicianKey(preferredTechKey);
+      const savedActive = window.localStorage.getItem(ACTIVE_USER_STORAGE_KEY);
+      if (savedActive && initialUsers.some((u) => u.id === savedActive)) {
+        initialActiveId = savedActive;
       }
     } catch {
-      // Ignore storage access errors
+      // Ignore storage errors
     }
+    setActiveUserId(initialActiveId);
+    setUsersHydrated(true);
 
-    const fallbackName =
-      storedOverrides[preferredTechKey]?.name ||
-      preferredTechKey.charAt(0).toUpperCase() + preferredTechKey.slice(1);
+    const activeName =
+      initialUsers.find((u) => u.id === initialActiveId)?.name ??
+      DEFAULT_PRIMARY_USER.name;
 
-    const existing = loadDraftFromSession();
-    if (existing) {
+    const existingDraft = loadDraftFromSession();
+    if (existingDraft) {
       setReport({
-        ...existing,
-        technicianName: existing.technicianName || fallbackName,
+        ...existingDraft,
+        technicianName: existingDraft.technicianName || activeName,
       });
     } else {
       setReport((prev) => ({
         ...prev,
-        technicianName: fallbackName,
+        technicianName: activeName,
       }));
     }
     setDraftHydrated(true);
   }, []);
+
+  // Merge server-configured status from API without re-adding deleted users or hardcoded extras
+  useEffect(() => {
+    if (!usersHydrated || tasksState.loading || tasksState.technicians.length === 0) {
+      return;
+    }
+
+    setUsers((prev) => {
+      // If user had no saved list yet and server env configured multiple technicians, seed from server
+      if (!hadLocalUserList && tasksState.technicians.some((t) => t.configured)) {
+        const seeded: UserProfile[] = tasksState.technicians.map((t) => ({
+          id: t.key,
+          name: t.name,
+          clickupUserId: '',
+          serverConfigured: t.configured,
+        }));
+        saveStoredUsers(seeded);
+        return seeded;
+      }
+
+      // Otherwise only sync serverConfigured flags on existing matching keys
+      const serverMap = new Map(
+        tasksState.technicians.map((t) => [t.key, t.configured])
+      );
+      let changed = false;
+      const updated = prev.map((user) => {
+        const srvCfg = serverMap.get(user.id) ?? false;
+        if (Boolean(user.serverConfigured) !== srvCfg) {
+          changed = true;
+          return { ...user, serverConfigured: srvCfg };
+        }
+        return user;
+      });
+      return changed ? updated : prev;
+    });
+  }, [usersHydrated, hadLocalUserList, tasksState.loading, tasksState.technicians]);
 
   // Persist active working draft
   useEffect(() => {
@@ -167,139 +224,112 @@ export default function HomePage() {
     saveDraftToSession(report);
   }, [report, draftHydrated]);
 
-  // If the stored technician key is no longer in the server roster, fall back to server default
-  useEffect(() => {
-    if (tasksState.loading || tasksState.technicians.length === 0) return;
-    const exists = tasksState.technicians.some(
-      (t) => t.key === selectedTechnicianKey
-    );
-    if (!exists && tasksState.defaultTechnicianKey) {
-      setSelectedTechnicianKey(tasksState.defaultTechnicianKey);
-    }
-  }, [
-    tasksState.loading,
-    tasksState.technicians,
-    tasksState.defaultTechnicianKey,
-    selectedTechnicianKey,
-  ]);
+  const handleSelectUser = useCallback(
+    (nextUserId: string) => {
+      if (nextUserId === activeUserId) return;
+      const target = users.find((u) => u.id === nextUserId);
+      if (!target) return;
 
-  const persistProfileOverrides = useCallback(
-    (next: Record<string, LocalTechnicianOverride>) => {
-      setProfileOverrides(next);
-      try {
-        window.localStorage.setItem(
-          USER_PROFILES_STORAGE_KEY,
-          JSON.stringify(next)
-        );
-      } catch {
-        // Ignore storage quota errors
-      }
-    },
-    []
-  );
+      setActiveUserId(target.id);
+      saveStoredActiveUserId(target.id);
 
-  const handleSelectTechnician = useCallback(
-    (nextKey: string) => {
-      const normalized = nextKey.trim().toLowerCase();
-      if (!normalized || normalized === selectedTechnicianKey) return;
-
-      setSelectedTechnicianKey(normalized);
-      try {
-        window.localStorage.setItem(TECH_PREF_STORAGE_KEY, normalized);
-      } catch {
-        // Ignore storage errors
-      }
-
-      const overrideName = profileOverrides[normalized]?.name?.trim();
-      const matched = tasksState.technicians.find((t) => t.key === normalized);
-      const nextDisplayName =
-        overrideName ||
-        matched?.name ||
-        normalized.charAt(0).toUpperCase() + normalized.slice(1);
-
-      // Auto-fill Prepared By with the newly selected technician
       setReport((prev) => ({
         ...prev,
-        technicianName: nextDisplayName,
+        technicianName: target.name,
         updatedAt: new Date().toISOString(),
       }));
 
-      showToast(`Switched user to ${nextDisplayName}`);
+      showToast(`Switched user to ${target.name}`);
     },
-    [
-      selectedTechnicianKey,
-      profileOverrides,
-      tasksState.technicians,
-      showToast,
-    ]
+    [activeUserId, users, showToast]
   );
 
-  const handleSaveUserProfile = useCallback(
-    (techKey: string, override: LocalTechnicianOverride) => {
-      const normalized = techKey.trim().toLowerCase();
-      const trimmedName = override.name.trim();
-      const trimmedUserId = override.clickupUserId.trim();
-      const prevUserId = profileOverrides[normalized]?.clickupUserId || '';
+  const handleAddUser = useCallback(
+    (payload: { name: string; clickupUserId: string }) => {
+      const slug = payload.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '');
+      const baseId = slug || 'user';
+      const uniqueId = users.some((u) => u.id === baseId)
+        ? `${baseId}-${Date.now().toString(36).slice(-4)}`
+        : baseId;
 
-      const nextOverrides = {
-        ...profileOverrides,
-        [normalized]: {
-          name: trimmedName,
-          clickupUserId: trimmedUserId,
-        },
+      const newUser: UserProfile = {
+        id: uniqueId,
+        name: payload.name,
+        clickupUserId: payload.clickupUserId,
+        serverConfigured: false,
       };
-      persistProfileOverrides(nextOverrides);
 
-      // Keep active user context synced and refresh ClickUp tasks immediately
-      if (normalized === selectedTechnicianKey) {
+      const nextUsers = [...users, newUser];
+      setUsers(nextUsers);
+      setHadLocalUserList(true);
+      saveStoredUsers(nextUsers);
+
+      setActiveUserId(newUser.id);
+      saveStoredActiveUserId(newUser.id);
+
+      setReport((prev) => ({
+        ...prev,
+        technicianName: newUser.name,
+        updatedAt: new Date().toISOString(),
+      }));
+
+      showToast(`Added and switched to ${newUser.name} (ID: ${newUser.clickupUserId})`);
+    },
+    [users, showToast]
+  );
+
+  const handleEditUser = useCallback(
+    (userId: string, payload: { name: string; clickupUserId: string }) => {
+      const existing = users.find((u) => u.id === userId);
+      const prevClickUpId = existing?.clickupUserId ?? '';
+
+      const nextUsers = users.map((u) =>
+        u.id === userId
+          ? {
+              ...u,
+              name: payload.name,
+              clickupUserId: payload.clickupUserId,
+            }
+          : u
+      );
+
+      setUsers(nextUsers);
+      setHadLocalUserList(true);
+      saveStoredUsers(nextUsers);
+
+      if (userId === activeUserId) {
         setReport((prev) => ({
           ...prev,
-          technicianName: trimmedName,
+          technicianName: payload.name,
           updatedAt: new Date().toISOString(),
         }));
-        if (prevUserId === trimmedUserId) {
+        if (prevClickUpId === payload.clickupUserId) {
           void tasksState.refresh();
         }
       }
 
-      showToast(`Saved profile for ${trimmedName} (ID: ${trimmedUserId})`);
+      showToast(`Updated ${payload.name} (ID: ${payload.clickupUserId})`);
     },
-    [
-      profileOverrides,
-      persistProfileOverrides,
-      selectedTechnicianKey,
-      tasksState,
-      showToast,
-    ]
+    [users, activeUserId, tasksState, showToast]
   );
 
-  const handleResetUserProfile = useCallback(
-    (techKey: string) => {
-      const normalized = techKey.trim().toLowerCase();
-      const nextOverrides = { ...profileOverrides };
-      delete nextOverrides[normalized];
-      persistProfileOverrides(nextOverrides);
+  const handleDeleteUser = useCallback(
+    (userId: string) => {
+      if (userId === activeUserId || users.length <= 1) return;
+      const removed = users.find((u) => u.id === userId);
+      const nextUsers = users.filter((u) => u.id !== userId);
+      setUsers(nextUsers);
+      setHadLocalUserList(true);
+      saveStoredUsers(nextUsers);
 
-      if (normalized === selectedTechnicianKey) {
-        const defaultName =
-          tasksState.technicians.find((t) => t.key === normalized)?.name ||
-          normalized.charAt(0).toUpperCase() + normalized.slice(1);
-        setReport((prev) => ({
-          ...prev,
-          technicianName: defaultName,
-          updatedAt: new Date().toISOString(),
-        }));
+      if (removed) {
+        showToast(`Removed ${removed.name}`);
       }
-
-      showToast('Reset user profile to server defaults');
     },
-    [
-      profileOverrides,
-      persistProfileOverrides,
-      selectedTechnicianKey,
-      tasksState.technicians,
-      showToast,
-    ]
+    [users, activeUserId, showToast]
   );
 
   const updateReport = useCallback((patch: Partial<ServiceReport>) => {
@@ -316,28 +346,25 @@ export default function HomePage() {
       return;
     }
 
-    // Always auto-fill Prepared By with the selected technician's name
     const fresh = createEmptyReport(
       task,
-      activeTechnicianName,
+      activeUser.name,
       report.speechLang || DEFAULT_LANG
     );
     setReport(fresh);
     setActiveTab('editor');
-    showToast(
-      `Loaded task for ${activeTechnicianName}: ${task.customId || task.name}`
-    );
+    showToast(`Loaded task for ${activeUser.name}: ${task.customId || task.name}`);
   };
 
   const handleStartBlankReport = () => {
     const fresh = createEmptyReport(
       undefined,
-      activeTechnicianName,
+      activeUser.name,
       report.speechLang || DEFAULT_LANG
     );
     setReport(fresh);
     setActiveTab('editor');
-    showToast(`Started ad-hoc report for ${activeTechnicianName}`);
+    showToast(`Started ad-hoc report for ${activeUser.name}`);
   };
 
   const handleApplyParsedSuggestions = (payload: {
@@ -349,7 +376,7 @@ export default function HomePage() {
       id: `fu-ai-${Date.now()}-${idx}`,
       title: f.title,
       completed: false,
-      assignee: f.assignee || report.technicianName || activeTechnicianName,
+      assignee: f.assignee || report.technicianName || activeUser.name,
       dueDate: '',
       priority: f.priority || 'medium',
       notes: f.notes || '',
@@ -412,16 +439,13 @@ export default function HomePage() {
     [report.photos]
   );
 
-  // Merge roster names (with local overrides) and historical report authors for History filter
+  // Merge persisted user names and historical report authors for History filter
   const historyTechnicianOptions = useMemo(() => {
     const set = new Set<string>();
-    tasksState.technicians.forEach((t) => {
-      const overrideName = profileOverrides[t.key]?.name?.trim();
-      set.add(overrideName || t.name);
-    });
+    users.forEach((u) => set.add(u.name));
     historyState.technicians.forEach((name) => set.add(name));
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [tasksState.technicians, profileOverrides, historyState.technicians]);
+  }, [users, historyState.technicians]);
 
   const hasDraftContent = Boolean(
     report.taskTitle.trim() ||
@@ -513,17 +537,15 @@ export default function HomePage() {
 
           {/* Header Right Controls: Editable User Profile Dropdown + Editor Copy CTA */}
           <div className="flex shrink-0 items-center gap-2">
-            {tasksState.technicians.length > 0 && (
-              <UserProfileDropdown
-                technicians={tasksState.technicians}
-                selectedTechnicianKey={selectedTechnicianKey}
-                activeTechnicianName={activeTechnicianName}
-                profileOverrides={profileOverrides}
-                onSelectTechnician={handleSelectTechnician}
-                onSaveProfile={handleSaveUserProfile}
-                onResetProfile={handleResetUserProfile}
-              />
-            )}
+            <UserProfileDropdown
+              users={users}
+              activeUserId={activeUser.id}
+              activeUserName={activeUser.name}
+              onSelectUser={handleSelectUser}
+              onAddUser={handleAddUser}
+              onEditUser={handleEditUser}
+              onDeleteUser={handleDeleteUser}
+            />
 
             {activeTab === 'editor' && (
               <button
@@ -547,7 +569,7 @@ export default function HomePage() {
           <AssignedTasksPanel
             tasks={tasksState.tasks}
             source={tasksState.source}
-            activeTechnicianName={activeTechnicianName}
+            activeTechnicianName={activeUser.name}
             configurationRequired={tasksState.configurationRequired}
             notice={tasksState.notice}
             loading={tasksState.loading}

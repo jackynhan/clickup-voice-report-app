@@ -19,13 +19,12 @@ export interface TechnicianRosterState {
 }
 
 /**
- * Default baseline roster (display names only, zero hardcoded ClickUp IDs or secrets).
- * Future technicians can be added purely via CLICKUP_TECHNICIAN_MAP_JSON without code changes.
+ * Default baseline roster (primary user only, zero hardcoded ClickUp IDs or secrets).
+ * Additional users can be added either in the top-right UI dropdown (saved in localStorage)
+ * or server-side via CLICKUP_TECHNICIAN_MAP_JSON.
  */
 const BASELINE_ROSTER: ServerTechnicianRecord[] = [
   { key: 'jacky', name: 'Jacky', clickupUserId: '' },
-  { key: 'max', name: 'Max', clickupUserId: '' },
-  { key: 'warren', name: 'Warren', clickupUserId: '' },
 ];
 
 function normalizeKey(raw: string): string {

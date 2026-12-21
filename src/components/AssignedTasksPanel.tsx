@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Building2,
@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronRight,
   ExternalLink,
+  Filter,
   FolderKanban,
   Info,
   MapPin,
@@ -16,6 +17,7 @@ import {
   Search,
   Settings2,
   User,
+  X,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import type { ClickUpTask, TaskPriority } from '@/types';
@@ -33,6 +35,16 @@ interface AssignedTasksPanelProps {
   onSelectTask: (task: ClickUpTask) => void;
   onStartBlankReport: () => void;
 }
+
+type FilterDimension = 'list' | 'status' | 'tag';
+
+interface CategoryChip {
+  value: string;
+  label: string;
+  count: number;
+}
+
+const ALL_CATEGORY = '__all__';
 
 const PRIORITY_STYLES: Record<TaskPriority, { label: string; className: string }> = {
   urgent: {
@@ -64,6 +76,30 @@ function formatDueDate(iso: string | null): string {
   });
 }
 
+function capitalizeLabel(value: string): string {
+  return value.replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function getTaskCategoriesForDimension(
+  task: ClickUpTask,
+  dimension: FilterDimension
+): string[] {
+  if (dimension === 'list') {
+    const label = task.listName?.trim() || task.folderName?.trim() || task.project?.trim();
+    return label ? [label] : [];
+  }
+  if (dimension === 'status') {
+    const status = task.status?.trim();
+    return status ? [status.toLowerCase()] : [];
+  }
+  // dimension === 'tag'
+  const tags = (task.tags ?? []).map((t) => t.trim()).filter(Boolean);
+  if (task.priority === 'urgent' && !tags.some((t) => t.toLowerCase() === 'urgent')) {
+    tags.push('Urgent');
+  }
+  return tags;
+}
+
 export function AssignedTasksPanel({
   tasks,
   source,
@@ -78,17 +114,82 @@ export function AssignedTasksPanel({
   onStartBlankReport,
 }: AssignedTasksPanelProps) {
   const [search, setSearch] = useState('');
+  const [filterDimension, setFilterDimension] =
+    useState<FilterDimension>('list');
+  const [selectedCategory, setSelectedCategory] =
+    useState<string>(ALL_CATEGORY);
+
+  // Build dynamic category chips for the active filter dimension
+  const categoryChips = useMemo<CategoryChip[]>(() => {
+    const counts = new Map<string, { label: string; count: number }>();
+
+    for (const task of tasks) {
+      const values = getTaskCategoriesForDimension(task, filterDimension);
+      const uniquePerTask = new Set(values.map((v) => v.toLowerCase()));
+      for (const rawVal of values) {
+        const key = rawVal.toLowerCase();
+        if (!uniquePerTask.has(key)) continue;
+        uniquePerTask.delete(key);
+        const existing = counts.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          counts.set(key, {
+            label:
+              filterDimension === 'status' ? capitalizeLabel(rawVal) : rawVal,
+            count: 1,
+          });
+        }
+      }
+    }
+
+    return Array.from(counts.entries())
+      .map(([value, meta]) => ({
+        value,
+        label: meta.label,
+        count: meta.count,
+      }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }, [tasks, filterDimension]);
+
+  // Reset selected category if it no longer exists after user switch or refresh
+  useEffect(() => {
+    if (selectedCategory === ALL_CATEGORY) return;
+    const stillExists = categoryChips.some((c) => c.value === selectedCategory);
+    if (!stillExists) {
+      setSelectedCategory(ALL_CATEGORY);
+    }
+  }, [categoryChips, selectedCategory]);
+
+  // Reset filters when active user changes
+  useEffect(() => {
+    setSelectedCategory(ALL_CATEGORY);
+  }, [activeTechnicianName]);
 
   const filteredTasks = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return tasks;
+
     return tasks.filter((task) => {
+      if (selectedCategory !== ALL_CATEGORY) {
+        const taskCats = getTaskCategoriesForDimension(
+          task,
+          filterDimension
+        ).map((c) => c.toLowerCase());
+        if (!taskCats.includes(selectedCategory)) {
+          return false;
+        }
+      }
+
+      if (!q) return true;
+
       const text = [
         task.name,
         task.customId,
         task.clientName,
         task.project,
         task.listName,
+        task.folderName,
+        task.spaceName,
         task.siteLocation,
         task.status,
         ...task.assignees,
@@ -99,7 +200,15 @@ export function AssignedTasksPanel({
         .toLowerCase();
       return text.includes(q);
     });
-  }, [tasks, search]);
+  }, [tasks, search, filterDimension, selectedCategory]);
+
+  const isFiltered =
+    selectedCategory !== ALL_CATEGORY || search.trim().length > 0;
+
+  const clearAllFilters = () => {
+    setSelectedCategory(ALL_CATEGORY);
+    setSearch('');
+  };
 
   const sourceBadge =
     source === 'clickup'
@@ -139,11 +248,11 @@ export function AssignedTasksPanel({
             </span>
           </div>
           <p className="mt-0.5 text-sm text-slate-600">
-            Showing tasks assigned to{' '}
+            Showing all tasks assigned to{' '}
             <span className="font-semibold text-slate-800">
               {activeTechnicianName}
             </span>{' '}
-            (read-only; switch or edit user in the top-right menu).
+            (switch or manage users in the top-right menu).
           </p>
         </div>
 
@@ -197,23 +306,147 @@ export function AssignedTasksPanel({
         </div>
       )}
 
-      {/* Search bar */}
-      <div className="relative">
-        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-        <input
-          id="input-search-tasks"
-          type="search"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={`Search ${activeTechnicianName}'s tasks by title, client, site, or ID...`}
-          className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 shadow-xs transition focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-        />
+      {/* Search + Dynamic Category Filter Bar */}
+      <div className="space-y-2.5">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            id="input-search-tasks"
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={`Search ${activeTechnicianName}'s tasks by title, client, list, tag, or ID...`}
+            className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 shadow-xs transition focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          />
+        </div>
+
+        {tasks.length > 0 && (
+          <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2.5">
+            {/* Dimension Tabs + Task Count + Clear Filter */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Filter className="h-3.5 w-3.5 text-slate-400" />
+                <div
+                  role="tablist"
+                  aria-label="Category filter type"
+                  className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5"
+                >
+                  {(
+                    [
+                      { id: 'list', label: 'List' },
+                      { id: 'status', label: 'Status' },
+                      { id: 'tag', label: 'Tags / Type' },
+                    ] as Array<{ id: FilterDimension; label: string }>
+                  ).map((dim) => (
+                    <button
+                      key={dim.id}
+                      id={`btn-filter-dim-${dim.id}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={filterDimension === dim.id}
+                      onClick={() => {
+                        setFilterDimension(dim.id);
+                        setSelectedCategory(ALL_CATEGORY);
+                      }}
+                      className={cn(
+                        'min-h-[30px] rounded-md px-2.5 text-xs font-semibold transition',
+                        filterDimension === dim.id
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      )}
+                    >
+                      {dim.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 text-xs">
+                <span className="font-medium tabular-nums text-slate-500">
+                  Showing{' '}
+                  <strong className="text-slate-900">
+                    {filteredTasks.length}
+                  </strong>{' '}
+                  of <strong className="text-slate-900">{tasks.length}</strong>{' '}
+                  {tasks.length === 1 ? 'task' : 'tasks'}
+                </span>
+                {isFiltered && (
+                  <button
+                    id="btn-clear-task-filters"
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-100"
+                  >
+                    <X className="h-3 w-3" />
+                    Clear Filter
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Horizontally Scrollable Category Pill Chips */}
+            <div className="-mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5">
+              <button
+                id="chip-category-all"
+                type="button"
+                onClick={() => setSelectedCategory(ALL_CATEGORY)}
+                className={cn(
+                  'inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-[0.98]',
+                  selectedCategory === ALL_CATEGORY
+                    ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-white'
+                )}
+              >
+                <span>All</span>
+                <span
+                  className={cn(
+                    'rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums',
+                    selectedCategory === ALL_CATEGORY
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-200/80 text-slate-700'
+                  )}
+                >
+                  {tasks.length}
+                </span>
+              </button>
+
+              {categoryChips.map((chip) => {
+                const active = selectedCategory === chip.value;
+                return (
+                  <button
+                    key={chip.value}
+                    type="button"
+                    onClick={() => setSelectedCategory(chip.value)}
+                    className={cn(
+                      'inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-[0.98]',
+                      active
+                        ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-white'
+                    )}
+                  >
+                    <span>{chip.label}</span>
+                    <span
+                      className={cn(
+                        'rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums',
+                        active
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-200/80 text-slate-700'
+                      )}
+                    >
+                      {chip.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Task list */}
       {loading && tasks.length === 0 ? (
         <div className="space-y-3">
-          {[1, 2].map((n) => (
+          {[1, 2, 3].map((n) => (
             <div
               key={n}
               className="h-36 animate-pulse rounded-2xl border border-slate-200 bg-white p-4"
@@ -232,17 +465,27 @@ export function AssignedTasksPanel({
           <p className="text-sm font-semibold text-slate-800">
             {configurationRequired || source === 'unconfigured'
               ? `ClickUp User ID required for ${activeTechnicianName}`
-              : search.trim()
-                ? `No matching tasks for "${search.trim()}"`
+              : isFiltered
+                ? 'No tasks match your current filter'
                 : `No open tasks assigned to ${activeTechnicianName}`}
           </p>
           <p className="mt-1.5 text-xs text-slate-500">
             {configurationRequired || source === 'unconfigured'
               ? 'Workspace-wide and unassigned tasks are intentionally hidden. Open the top-right user menu to set your ClickUp User ID, or tap Ad-Hoc Visit.'
-              : search.trim()
-                ? 'Try clearing your search filter or start a blank ad-hoc service report.'
+              : isFiltered
+                ? 'Clear the active category or search filter to view all assigned tasks.'
                 : 'Switch user in the top-right menu or tap Ad-Hoc Visit to create a report manually.'}
           </p>
+          {isFiltered && (
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              <X className="h-3.5 w-3.5" />
+              Clear Filters
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-3">
@@ -329,7 +572,7 @@ export function AssignedTasksPanel({
                         {task.assignees.join(', ')}
                       </span>
                     )}
-                    {task.tags.slice(0, 3).map((tag) => (
+                    {task.tags.map((tag) => (
                       <span
                         key={tag}
                         className="rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600"

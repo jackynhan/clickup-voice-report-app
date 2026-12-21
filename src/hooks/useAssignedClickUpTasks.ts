@@ -9,8 +9,6 @@ import type {
 
 const DEFAULT_FALLBACK_ROSTER: PublicTechnicianOption[] = [
   { key: 'jacky', name: 'Jacky', configured: false },
-  { key: 'max', name: 'Max', configured: false },
-  { key: 'warren', name: 'Warren', configured: false },
 ];
 
 export interface UseAssignedClickUpTasksReturn {
