@@ -15,6 +15,7 @@ const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 const GEMINI_FALLBACK_MODELS = [
   'gemini-2.5-flash',
   'gemini-flash-latest',
+  'gemini-flash-lite-latest',
   'gemini-2.5-flash-lite',
 ];
 
@@ -508,7 +509,7 @@ async function callGeminiOnce(
       contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
       generationConfig,
     }),
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(10000),
   });
 }
 
@@ -518,20 +519,24 @@ async function parseWithGemini(
   transcript: string
 ): Promise<VoiceParseResponse> {
   const candidates = getGeminiModelCandidates();
-  let lastErrorMessage = 'Gemini API request failed';
+  const attemptErrors: string[] = [];
 
   for (const model of candidates) {
-    const isThinkingCapable = /2\.5|flash-latest/i.test(model);
-    let response = await callGeminiOnce(
-      apiKey,
-      model,
-      userPrompt,
-      isThinkingCapable
-    );
+    const isGemini25 = /^gemini-2\.5-/i.test(model);
 
-    // If a model does not accept thinkingConfig (HTTP 400), retry once without it
-    if (response.status === 400 && isThinkingCapable) {
-      response = await callGeminiOnce(apiKey, model, userPrompt, false);
+    let response: Response;
+    try {
+      response = await callGeminiOnce(apiKey, model, userPrompt, isGemini25);
+
+      // If a model rejects thinkingConfig with HTTP 400, retry once without it
+      if (response.status === 400 && isGemini25) {
+        response = await callGeminiOnce(apiKey, model, userPrompt, false);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'network/timeout error';
+      console.error(`[Gemini] model=${model} request failed: ${msg}`);
+      attemptErrors.push(`${model}: ${msg}`);
+      continue;
     }
 
     if (!response.ok) {
@@ -549,12 +554,18 @@ async function parseWithGemini(
       console.error(
         `[Gemini] model=${model} HTTP ${response.status}${googleMessage ? `: ${googleMessage}` : ''}`
       );
-      lastErrorMessage = `Gemini API HTTP ${response.status} (${model})${googleMessage ? `: ${googleMessage.slice(0, 140)}` : ''}`;
+      const summary = `${model}: HTTP ${response.status}${googleMessage ? ` (${googleMessage.slice(0, 100)})` : ''}`;
+      attemptErrors.push(summary);
 
-      if (response.status === 404) {
+      // Fail over to the next candidate on 404 (retired), 429 (quota), or 5xx (transient overload)
+      if (
+        response.status === 404 ||
+        response.status === 429 ||
+        response.status >= 500
+      ) {
         continue;
       }
-      throw new Error(lastErrorMessage);
+      throw new Error(summary);
     }
 
     const data = (await response.json()) as {
@@ -564,15 +575,15 @@ async function parseWithGemini(
     };
     const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!text) {
-      lastErrorMessage = `Gemini (${model}) returned an empty response`;
-      throw new Error(lastErrorMessage);
+      attemptErrors.push(`${model}: empty response`);
+      continue;
     }
 
     const parsed = extractJsonObject(text);
     return sanitizeParsedPayload(parsed, 'gemini', transcript, model);
   }
 
-  throw new Error(lastErrorMessage);
+  throw new Error(attemptErrors.join(' | ') || 'All Gemini models failed');
 }
 
 async function parseWithOpenAI(
