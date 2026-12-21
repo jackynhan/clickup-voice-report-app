@@ -63,6 +63,7 @@ export function ReportPreviewCopyModal({
   onSaveReport,
 }: ReportPreviewCopyModalProps) {
   const [tab, setTab] = useState<PreviewTab>('rendered');
+  const [includeAttachmentsIndex, setIncludeAttachmentsIndex] = useState(false);
   const [copiedType, setCopiedType] = useState<'markdown' | 'plaintext' | null>(
     null
   );
@@ -71,8 +72,8 @@ export function ReportPreviewCopyModal({
 
   const formatted = useMemo(() => {
     if (!report) return null;
-    return formatServiceReport(report);
-  }, [report]);
+    return formatServiceReport(report, { includeAttachmentsIndex });
+  }, [report, includeAttachmentsIndex]);
 
   useEffect(() => {
     if (!open) {
@@ -82,6 +83,8 @@ export function ReportPreviewCopyModal({
   }, [open]);
 
   if (!open || !report || !formatted) return null;
+
+  const hasAttachments = report.photos.length > 0;
 
   const triggerSave = async () => {
     if (!onSaveReport) return;
@@ -213,7 +216,20 @@ export function ReportPreviewCopyModal({
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {hasAttachments && (
+              <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={includeAttachmentsIndex}
+                  onChange={(e) =>
+                    setIncludeAttachmentsIndex(e.target.checked)
+                  }
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                />
+                <span>Append Attachments</span>
+              </label>
+            )}
             {savedConfirmed && (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
                 <Check className="h-3.5 w-3.5" />

@@ -20,6 +20,7 @@ import {
 import { useVoiceDictation } from '@/hooks/useVoiceDictation';
 import { cn } from '@/lib/cn';
 import type {
+  ServiceStatus,
   SuggestedFollowUp,
   SuggestedQuoteItem,
   VoiceParseResponse,
@@ -33,6 +34,11 @@ interface VoiceMarkdownEditorProps {
     clientName: string;
     projectName: string;
     siteLocation: string;
+    technicianName: string;
+    serviceDate: string;
+    startTime: string;
+    endTime: string;
+    serviceStatus: ServiceStatus;
   };
   onChange: (nextMarkdown: string) => void;
   onSpeechLangChange: (lang: string) => void;
@@ -394,10 +400,10 @@ export function VoiceMarkdownEditor({
             <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
-                onClick={() => insertMarkdownSnippet('### ', '\n', 'Section Heading')}
+                onClick={() => insertMarkdownSnippet('### **', '**\n', 'Section Heading')}
                 className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-700 hover:bg-white hover:shadow-xs"
-                title="Insert heading"
-                aria-label="Insert heading"
+                title="Insert section heading"
+                aria-label="Insert section heading"
               >
                 <Heading3 className="h-4 w-4" />
               </button>
@@ -412,7 +418,7 @@ export function VoiceMarkdownEditor({
               </button>
               <button
                 type="button"
-                onClick={() => insertMarkdownSnippet('- ', '', 'Bullet point')}
+                onClick={() => insertMarkdownSnippet('* ', '', 'Bullet point')}
                 className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-700 hover:bg-white hover:shadow-xs"
                 title="Bullet list"
                 aria-label="Insert bullet list item"
@@ -421,10 +427,12 @@ export function VoiceMarkdownEditor({
               </button>
               <button
                 type="button"
-                onClick={() => insertMarkdownSnippet('- [ ] ', '', 'Action item')}
+                onClick={() =>
+                  insertMarkdownSnippet('* **Category/Hardware:** ', '', 'Action details')
+                }
                 className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-700 hover:bg-white hover:shadow-xs"
-                title="Checklist item"
-                aria-label="Insert checklist item"
+                title="Action item"
+                aria-label="Insert categorized action item"
               >
                 <CheckSquare className="h-4 w-4" />
               </button>

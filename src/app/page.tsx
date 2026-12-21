@@ -319,6 +319,11 @@ export default function HomePage() {
                 clientName: report.clientName,
                 projectName: report.projectName,
                 siteLocation: report.siteLocation,
+                technicianName: report.technicianName,
+                serviceDate: report.serviceDate,
+                startTime: report.startTime,
+                endTime: report.endTime,
+                serviceStatus: report.serviceStatus,
               }}
               onChange={(summaryNotesMarkdown) =>
                 updateReport({ summaryNotesMarkdown })

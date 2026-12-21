@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { buildStrictReportBodyMarkdown } from '@/services/reportFormatter';
 import type {
   FollowUpPriority,
+  ParsedActionItem,
   QuoteProposalType,
   QuoteUrgency,
   SuggestedFollowUp,
@@ -11,16 +13,51 @@ import type {
 
 export const dynamic = 'force-dynamic';
 
-const SYSTEM_PROMPT = `You are a senior AV & ELV field service documentation assistant in Hong Kong.
-Technicians dictate field service notes in Cantonese (zh-HK), English, or mixed HK bilingual Cantonese-English.
-Convert the raw transcript into a clean, professional, structured JSON response with NO markdown code fences.
+const SYSTEM_PROMPT = `You are a senior AV & ELV field service documentation specialist.
+Technicians dictate field service notes in Cantonese (zh-HK), English, or mixed Cantonese-English.
+Convert the raw transcript into a clean, client-ready structured JSON payload that strictly conforms to the company's Service Report Markdown template:
 
-Return STRICT JSON matching this schema:
+## Service Report
+* **Date:** [YYYY-MM-DD]
+* **Time:** [Start Time – End Time]
+* **Prepared By:** [Technician Name, e.g., Jacky]
+* **Client / Project:** [Client Name - Issue/Task Description]
+* **Location:** [Full Site Address, including Postal Code]
+---
+### **Equipment Summary** (Optional)
+* [Include ONLY if new, replaced, or decommissioned hardware is involved. Format as: Location/Subsystem - Make & Model (Qty: X). Omit this section entirely for pure service, inspection, or software-only visits.]
+---
+### **Key Findings & Troubleshooting**
+* [Initial site status, diagnostic steps, client-reported symptoms, identified root causes]
+---
+### **Actions Taken**
+* **[Category/Hardware]:** [Physical mounting, replacements, wiring/terminations, settings/code changed]
+* **Testing, Verification & Client Handover:** [Functional verification, communication tests, system checks, handover status, client walkthrough, operational sign-off]
+---
+### **Follow-Up Action Items** (Optional)
+* [Include ONLY if there are pending parts, open issues, follow-up monitoring, or scheduled return visits. Omit this section entirely if the job is complete.]
+
+Return STRICT JSON ONLY (no markdown code fences) matching this exact schema:
 {
-  "formattedMarkdown": "string — concise, well-structured Markdown using headings like ### 現場檢查及處理 (On-Site Work), ### 發現問題 (Findings), ### 測試及驗證 (Verification), and clean bullet points. Preserve technical models/terms accurately.",
+  "equipmentSummary": [
+    "Location/Subsystem - Make & Model (Qty: X)"
+  ],
+  "keyFindings": [
+    "Concise bullet describing initial site status, diagnostic steps, symptoms, or root cause"
+  ],
+  "actionsTaken": [
+    {
+      "category": "Category/Hardware (e.g., DSP / Audio, Video Matrix, Cabling & Terminations)",
+      "detail": "Physical mounting, replacements, wiring/terminations, or settings/code changed"
+    }
+  ],
+  "testingAndHandover": "Functional verification, communication tests, system checks, handover status, client walkthrough, and operational sign-off",
+  "followUpItems": [
+    "Pending parts, open issue, monitoring item, or scheduled return visit"
+  ],
   "suggestedFollowUps": [
     {
-      "title": "string — actionable next step",
+      "title": "Actionable follow-up task",
       "assignee": "string (optional)",
       "priority": "high" | "medium" | "low",
       "notes": "string (optional)"
@@ -28,30 +65,32 @@ Return STRICT JSON matching this schema:
   ],
   "suggestedQuoteItems": [
     {
-      "equipmentName": "string — part/equipment recommended for replacement or upgrade",
-      "modelOrSku": "string (optional)",
+      "equipmentName": "Equipment or part name",
+      "modelOrSku": "Make & model (optional)",
       "quantity": 1,
       "unit": "pcs",
       "proposalType": "replacement" | "upgrade" | "consumable" | "labor_followup" | "new_addition",
       "urgency": "immediate" | "next_visit" | "optional_upgrade",
-      "engineeringNotes": "string — technical handoff note for sales/quoting team (no pricing)"
+      "engineeringNotes": "Technical handoff note for sales/quoting team (no pricing)"
     }
   ],
   "suggestedDurationMinutes": number | null
 }
 
-Rules:
-- Never fabricate model numbers or client names not present in the transcript or context.
-- Keep language natural to what the technician dictated (Cantonese/Traditional Chinese + English technical terms is preferred if dictated in zh-HK).
-- Only include suggestedFollowUps and suggestedQuoteItems if actually mentioned or strongly implied.`;
+Strict Rules:
+1. Write polished, concise, client-ready English technical prose (translating Cantonese dictation accurately while preserving exact make/model numbers, room names, and addresses).
+2. equipmentSummary MUST be [] (empty array) for pure service, inspection, troubleshooting, or software/configuration-only visits where no hardware was newly installed, replaced, or decommissioned. When hardware IS involved, strictly format each entry as "Location/Subsystem - Make & Model (Qty: X)".
+3. Do NOT include a "Testing, Verification & Client Handover" entry inside actionsTaken — place that exclusively in the testingAndHandover string field.
+4. followUpItems MUST be [] (empty array) if the job is complete with no pending parts, open issues, monitoring, or return visits.
+5. Never invent model numbers, postal codes, or hardware not supported by the transcript or task context.`;
 
 function parseDurationHeuristic(text: string): number | null {
   const lower = text.toLowerCase();
 
-  // English hours & minutes e.g. "2.5 hours", "1 hr 30 min", "90 mins"
-  const hrMinMatch = /(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\s*(?:(\d+)\s*(?:minutes?|mins?|m))?/i.exec(
-    lower
-  );
+  const hrMinMatch =
+    /(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\s*(?:(\d+)\s*(?:minutes?|mins?|m))?/i.exec(
+      lower
+    );
   if (hrMinMatch) {
     const hrs = Number(hrMinMatch[1]);
     const mins = hrMinMatch[2] ? Number(hrMinMatch[2]) : 0;
@@ -63,7 +102,6 @@ function parseDurationHeuristic(text: string): number | null {
     return Number(minOnlyMatch[1]);
   }
 
-  // Cantonese/Chinese patterns e.g. "兩個半鐘", "2個鐘", "90分鐘", "一個鐘"
   const zhNumMap: Record<string, number> = {
     一: 1,
     兩: 2,
@@ -76,9 +114,8 @@ function parseDurationHeuristic(text: string): number | null {
     八: 8,
   };
 
-  const zhHrMatch = /([一兩二三四五六七八]|\d+(?:\.\d+)?)\s*個?(半)?(?:鐘頭?|小時)/.exec(
-    text
-  );
+  const zhHrMatch =
+    /([一兩二三四五六七八]|\d+(?:\.\d+)?)\s*個?(半)?(?:鐘頭?|小時)/.exec(text);
   if (zhHrMatch) {
     const rawNum = zhHrMatch[1] ?? '';
     const base = zhNumMap[rawNum] ?? Number(rawNum);
@@ -96,65 +133,107 @@ function parseDurationHeuristic(text: string): number | null {
   return null;
 }
 
+function inferActionCategory(segment: string): string {
+  if (/(?:dsp|q-sys|biamp|audio|mic|shure|speaker|echo|aec|dante|收音咪|喇叭|回音)/i.test(segment)) {
+    return 'Audio / DSP';
+  }
+  if (/(?:hdmi|matrix|display|tv|projector|led|novastar|video|screen|黑畫面|投影機|畫面)/i.test(segment)) {
+    return 'Video / Display';
+  }
+  if (/(?:crestron|extron|touch\s*panel|control|firmware|code|program|設定|更新)/i.test(segment)) {
+    return 'Control / Configuration';
+  }
+  if (/(?:cable|usb-c|cat6|wiring|terminat|rack|antenna|rf|線|走線|天線)/i.test(segment)) {
+    return 'Cabling & Hardware';
+  }
+  return 'AV System Service';
+}
+
 function runLocalHeuristicParser(
   transcript: string,
-  lang?: string
+  taskContext?: VoiceParseRequest['taskContext']
 ): VoiceParseResponse {
   const cleaned = transcript.replace(/\s+/g, ' ').trim();
   const segments = cleaned
-    .split(/(?:[。！？!?;\n]+|(?:\.\s+)|(?:，(?=\s*(?:另外|跟住|然後|需要|建議|之後|下次|同埋))))/)
+    .split(
+      /(?:[。！？!?;\n]+|(?:\.\s+)|(?:，(?=\s*(?:另外|跟住|然後|需要|建議|之後|下次|同埋|已經))))/
+    )
     .map((s) => s.trim())
     .filter((s) => s.length > 1);
 
-  const workBullets: string[] = [];
-  const findingBullets: string[] = [];
-  const followUpSentences: string[] = [];
+  const equipmentSummary: string[] = [];
+  const keyFindings: string[] = [];
+  const actionsTaken: ParsedActionItem[] = [];
+  const testingParts: string[] = [];
+  const followUpItems: string[] = [];
   const quoteSentences: string[] = [];
 
+  const hardwareChangeRegex =
+    /(?:replaced|installed|mounted|decommissioned|swapped|new unit|安裝咗|換咗|更換咗|拆除咗)/i;
   const findingRegex =
-    /(?:問題|故障|壞|冇聲|無聲|回音|斷線|干擾|黑畫面|閃|issue|fault|echo|dropout|intermittent|failed|broken|defect|shift|noise)/i;
+    /(?:問題|故障|壞|冇聲|無聲|回音|斷線|干擾|黑畫面|閃|發現|檢查咗|接觸不良|issue|fault|echo|dropout|intermittent|failed|broken|defect|shift|noise|symptom|found|root cause)/i;
+  const testingRegex =
+    /(?:測試|驗證|正常|交接|handover|verified|tested|confirmed|walkthrough|sign-?off|operational)/i;
   const followUpRegex =
-    /(?:跟進|下次|再返去|安排|預約|覆檢|確認|線路圖|平面圖|follow[\s-]?up|next visit|schedule|check again|revisit|todo|need to)/i;
+    /(?:跟進|下次|再返去|安排|預約|覆檢|確認|線路圖|平面圖|pending|follow[\s-]?up|next visit|schedule|check again|revisit|return visit|monitoring|todo|need to)/i;
   const quoteRegex =
     /(?:報價|換|更換|升級|加裝|買|訂|零件|線材|quote|replace|upgrade|new|add|install|cable|dsp|mic|microphone|switch|amplifier|projector|receiver|antenna|card)/i;
 
+  const locationPrefix =
+    taskContext?.siteLocation?.split(',')[0]?.trim() ||
+    taskContext?.projectName?.trim() ||
+    'On-Site AV System';
+
   for (const seg of segments) {
+    if (hardwareChangeRegex.test(seg)) {
+      equipmentSummary.push(`${locationPrefix} - ${seg} (Qty: 1)`);
+    }
     if (followUpRegex.test(seg)) {
-      followUpSentences.push(seg);
+      followUpItems.push(seg);
     }
     if (quoteRegex.test(seg)) {
       quoteSentences.push(seg);
     }
-    if (findingRegex.test(seg)) {
-      findingBullets.push(seg);
-    } else {
-      workBullets.push(seg);
+
+    if (testingRegex.test(seg) && !followUpRegex.test(seg)) {
+      testingParts.push(seg);
+    } else if (findingRegex.test(seg)) {
+      keyFindings.push(seg);
+    } else if (!followUpRegex.test(seg)) {
+      actionsTaken.push({
+        category: inferActionCategory(seg),
+        detail: seg,
+      });
     }
   }
 
-  const isZh = (lang ?? 'zh-HK').toLowerCase().startsWith('zh');
-  const mdParts: string[] = [];
-
-  mdParts.push(
-    isZh
-      ? '### 現場檢查及處理 (On-Site Work Performed)'
-      : '### On-Site Work Performed'
-  );
-  if (workBullets.length > 0) {
-    workBullets.forEach((b) => mdParts.push(`- ${b}`));
-  } else {
-    mdParts.push(`- ${cleaned}`);
+  if (keyFindings.length === 0) {
+    keyFindings.push(cleaned);
   }
 
-  if (findingBullets.length > 0) {
-    mdParts.push('');
-    mdParts.push(
-      isZh ? '### 發現問題及診斷 (Issues & Findings)' : '### Issues & Findings'
-    );
-    findingBullets.forEach((b) => mdParts.push(`- ${b}`));
+  if (actionsTaken.length === 0) {
+    actionsTaken.push({
+      category: 'On-Site Service',
+      detail: 'Performed diagnostic inspection and on-site AV adjustments.',
+    });
   }
 
-  const suggestedFollowUps: SuggestedFollowUp[] = followUpSentences
+  const testingAndHandover =
+    testingParts.length > 0
+      ? testingParts.join(' ')
+      : followUpItems.length > 0
+        ? 'Completed interim functional checks and updated client on next follow-up steps.'
+        : 'Completed functional verification and system checks; confirmed operational with client.';
+
+  const formattedMarkdown = buildStrictReportBodyMarkdown({
+    equipmentSummary,
+    keyFindings,
+    actionsTaken,
+    testingAndHandover,
+    followUpItems,
+  });
+
+  const suggestedFollowUps: SuggestedFollowUp[] = followUpItems
     .slice(0, 4)
     .map((s) => ({
       title: s.length > 90 ? `${s.slice(0, 87)}...` : s,
@@ -191,13 +270,26 @@ function runLocalHeuristicParser(
 
   return {
     provider: 'heuristic',
-    formattedMarkdown: mdParts.join('\n'),
+    formattedMarkdown,
+    equipmentSummary,
+    keyFindings,
+    actionsTaken,
+    testingAndHandover,
+    followUpItems,
     suggestedFollowUps,
     suggestedQuoteItems,
     suggestedDurationMinutes: parseDurationHeuristic(cleaned),
     notice:
-      'Structured using local heuristic parser (set GEMINI_API_KEY or OPENAI_API_KEY for LLM-enhanced structuring).',
+      'Structured into the strict Service Report template via local parser (set GEMINI_API_KEY or OPENAI_API_KEY for full Gemini/OpenAI translation & structuring).',
   };
+}
+
+function toStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
 }
 
 function sanitizeParsedPayload(
@@ -205,10 +297,37 @@ function sanitizeParsedPayload(
   provider: 'gemini' | 'openai',
   fallbackTranscript: string
 ): VoiceParseResponse {
-  const formattedMarkdown =
-    typeof raw.formattedMarkdown === 'string' && raw.formattedMarkdown.trim()
-      ? raw.formattedMarkdown.trim()
-      : fallbackTranscript;
+  const equipmentSummary = toStringArray(raw.equipmentSummary);
+  const keyFindings = toStringArray(raw.keyFindings);
+  const followUpItems = toStringArray(raw.followUpItems);
+
+  const rawActions = Array.isArray(raw.actionsTaken) ? raw.actionsTaken : [];
+  const actionsTaken: ParsedActionItem[] = rawActions
+    .filter(
+      (item): item is Record<string, unknown> =>
+        typeof item === 'object' && item !== null
+    )
+    .map((item) => ({
+      category:
+        typeof item.category === 'string' && item.category.trim()
+          ? item.category.trim()
+          : 'AV System Service',
+      detail: typeof item.detail === 'string' ? item.detail.trim() : '',
+    }))
+    .filter((item) => item.detail.length > 0);
+
+  const testingAndHandover =
+    typeof raw.testingAndHandover === 'string'
+      ? raw.testingAndHandover.trim()
+      : '';
+
+  const formattedMarkdown = buildStrictReportBodyMarkdown({
+    equipmentSummary,
+    keyFindings: keyFindings.length > 0 ? keyFindings : [fallbackTranscript],
+    actionsTaken,
+    testingAndHandover,
+    followUpItems,
+  });
 
   const validPriorities = new Set<FollowUpPriority>(['high', 'medium', 'low']);
   const validTypes = new Set<QuoteProposalType>([
@@ -228,7 +347,10 @@ function sanitizeParsedPayload(
     ? raw.suggestedFollowUps
     : [];
   const suggestedFollowUps: SuggestedFollowUp[] = rawFollowUps
-    .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+    .filter(
+      (item): item is Record<string, unknown> =>
+        typeof item === 'object' && item !== null
+    )
     .map((item) => {
       const priority = validPriorities.has(item.priority as FollowUpPriority)
         ? (item.priority as FollowUpPriority)
@@ -246,9 +368,14 @@ function sanitizeParsedPayload(
     ? raw.suggestedQuoteItems
     : [];
   const suggestedQuoteItems: SuggestedQuoteItem[] = rawQuotes
-    .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+    .filter(
+      (item): item is Record<string, unknown> =>
+        typeof item === 'object' && item !== null
+    )
     .map((item) => {
-      const proposalType = validTypes.has(item.proposalType as QuoteProposalType)
+      const proposalType = validTypes.has(
+        item.proposalType as QuoteProposalType
+      )
         ? (item.proposalType as QuoteProposalType)
         : 'replacement';
       const urgency = validUrgencies.has(item.urgency as QuoteUrgency)
@@ -263,7 +390,10 @@ function sanitizeParsedPayload(
         modelOrSku:
           typeof item.modelOrSku === 'string' ? item.modelOrSku.trim() : '',
         quantity: Number.isFinite(qty) && qty > 0 ? Math.round(qty) : 1,
-        unit: typeof item.unit === 'string' && item.unit.trim() ? item.unit.trim() : 'pcs',
+        unit:
+          typeof item.unit === 'string' && item.unit.trim()
+            ? item.unit.trim()
+            : 'pcs',
         proposalType,
         urgency,
         engineeringNotes:
@@ -276,13 +406,20 @@ function sanitizeParsedPayload(
 
   const rawDuration = raw.suggestedDurationMinutes;
   const suggestedDurationMinutes =
-    typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0
+    typeof rawDuration === 'number' &&
+    Number.isFinite(rawDuration) &&
+    rawDuration > 0
       ? Math.round(rawDuration)
       : null;
 
   return {
     provider,
     formattedMarkdown,
+    equipmentSummary,
+    keyFindings,
+    actionsTaken,
+    testingAndHandover,
+    followUpItems,
     suggestedFollowUps,
     suggestedQuoteItems,
     suggestedDurationMinutes,
@@ -394,15 +531,18 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const ctx = body.taskContext;
   const contextLines = [
-    body.taskContext?.taskTitle ? `Task: ${body.taskContext.taskTitle}` : '',
-    body.taskContext?.clientName ? `Client: ${body.taskContext.clientName}` : '',
-    body.taskContext?.projectName
-      ? `Project: ${body.taskContext.projectName}`
+    ctx?.serviceDate ? `Date: ${ctx.serviceDate}` : '',
+    ctx?.startTime || ctx?.endTime
+      ? `Time: ${ctx?.startTime || '?'} – ${ctx?.endTime || '?'}`
       : '',
-    body.taskContext?.siteLocation
-      ? `Site: ${body.taskContext.siteLocation}`
+    ctx?.technicianName ? `Prepared By: ${ctx.technicianName}` : '',
+    ctx?.clientName || ctx?.taskTitle
+      ? `Client / Project: ${[ctx?.clientName, ctx?.taskTitle].filter(Boolean).join(' - ')}`
       : '',
+    ctx?.siteLocation ? `Location: ${ctx.siteLocation}` : '',
+    ctx?.serviceStatus ? `Current Service Status: ${ctx.serviceStatus}` : '',
     `Speech Language: ${body.lang || 'zh-HK'}`,
   ]
     .filter(Boolean)
@@ -418,7 +558,7 @@ export async function POST(request: NextRequest) {
       const result = await parseWithGemini(geminiKey, userPrompt, transcript);
       return NextResponse.json(result, { status: 200 });
     } catch (error) {
-      const fallback = runLocalHeuristicParser(transcript, body.lang);
+      const fallback = runLocalHeuristicParser(transcript, ctx);
       fallback.notice = `Gemini parse failed (${error instanceof Error ? error.message : 'unknown error'}); applied local heuristic fallback.`;
       return NextResponse.json(fallback, { status: 200 });
     }
@@ -429,12 +569,12 @@ export async function POST(request: NextRequest) {
       const result = await parseWithOpenAI(openaiKey, userPrompt, transcript);
       return NextResponse.json(result, { status: 200 });
     } catch (error) {
-      const fallback = runLocalHeuristicParser(transcript, body.lang);
+      const fallback = runLocalHeuristicParser(transcript, ctx);
       fallback.notice = `OpenAI parse failed (${error instanceof Error ? error.message : 'unknown error'}); applied local heuristic fallback.`;
       return NextResponse.json(fallback, { status: 200 });
     }
   }
 
-  const result = runLocalHeuristicParser(transcript, body.lang);
+  const result = runLocalHeuristicParser(transcript, ctx);
   return NextResponse.json(result, { status: 200 });
 }

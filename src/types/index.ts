@@ -124,6 +124,11 @@ export interface VoiceParseRequest {
     clientName?: string;
     projectName?: string;
     siteLocation?: string;
+    technicianName?: string;
+    serviceDate?: string;
+    startTime?: string;
+    endTime?: string;
+    serviceStatus?: ServiceStatus;
   };
 }
 
@@ -144,9 +149,19 @@ export interface SuggestedQuoteItem {
   engineeringNotes?: string;
 }
 
+export interface ParsedActionItem {
+  category: string;
+  detail: string;
+}
+
 export interface VoiceParseResponse {
   provider: 'gemini' | 'openai' | 'heuristic';
   formattedMarkdown: string;
+  equipmentSummary?: string[];
+  keyFindings?: string[];
+  actionsTaken?: ParsedActionItem[];
+  testingAndHandover?: string;
+  followUpItems?: string[];
   suggestedFollowUps: SuggestedFollowUp[];
   suggestedQuoteItems: SuggestedQuoteItem[];
   suggestedDurationMinutes: number | null;

@@ -183,14 +183,14 @@ export function InputConfirmationCard({
             className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500"
           >
             <MapPin className="h-3.5 w-3.5 text-slate-400" />
-            Site / Room Location
+            Location (Full Site Address + Postal Code)
           </label>
           <input
             id="field-site-location"
             type="text"
             value={report.siteLocation}
             onChange={(e) => onChange({ siteLocation: e.target.value })}
-            placeholder="Building, floor, room"
+            placeholder="Full site address including postal code"
             className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
           />
         </div>
@@ -202,14 +202,14 @@ export function InputConfirmationCard({
             className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500"
           >
             <User className="h-3.5 w-3.5 text-slate-400" />
-            Technician
+            Prepared By (Technician)
           </label>
           <input
             id="field-technician"
             type="text"
             value={report.technicianName}
             onChange={(e) => onChange({ technicianName: e.target.value })}
-            placeholder="Your name"
+            placeholder="e.g., Jacky"
             className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
           />
         </div>

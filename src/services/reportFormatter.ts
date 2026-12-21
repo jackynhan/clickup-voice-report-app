@@ -1,33 +1,28 @@
 import type {
   ClickUpTask,
   FormattedReportOutput,
+  ParsedActionItem,
   PhotoAttachment,
-  QuoteProposalType,
-  QuoteUrgency,
+  QuoteItem,
   ServiceReport,
-  ServiceStatus,
 } from '@/types';
 
-const STATUS_LABELS: Record<ServiceStatus, string> = {
-  completed: 'Completed / 已完成',
-  follow_up_required: 'Follow-Up Required / 需跟進',
-  pending_parts: 'Pending Parts / 待零件',
-  monitoring: 'Monitoring / 觀察中',
-};
+export interface FormatReportOptions {
+  /**
+   * When false (default), output strictly adheres to the canonical 5-section
+   * Service Report Markdown template with zero extra sections.
+   * When true, appends an attachments index if photos/diagrams exist.
+   */
+  includeAttachmentsIndex?: boolean;
+}
 
-const PROPOSAL_TYPE_LABELS: Record<QuoteProposalType, string> = {
-  replacement: 'Replacement / 更換',
-  upgrade: 'System Upgrade / 升級建議',
-  consumable: 'Consumable / 耗材配件',
-  labor_followup: 'Follow-Up Labor / 跟進工程',
-  new_addition: 'New Addition / 新增設備',
-};
-
-const URGENCY_LABELS: Record<QuoteUrgency, string> = {
-  immediate: 'Immediate / 緊急',
-  next_visit: 'Next Visit / 下次跟進',
-  optional_upgrade: 'Optional Upgrade / 可選升級',
-};
+export interface StrictReportSectionsInput {
+  equipmentSummary: string[];
+  keyFindings: string[];
+  actionsTaken: ParsedActionItem[];
+  testingAndHandover: string;
+  followUpItems: string[];
+}
 
 export function formatDuration(minutes: number): string {
   const safeMinutes = Math.max(0, Math.round(minutes));
@@ -105,30 +100,214 @@ export function createEmptyReport(
   };
 }
 
-function stripMarkdownToPlainText(md: string): string {
-  if (!md.trim()) return '(No service notes entered)';
-
-  return md
-    .replace(/\r\n/g, '\n')
-    .replace(/^#{1,6}\s+(.+)$/gm, (_, heading: string) => `${heading.trim().toUpperCase()}:`)
-    .replace(/\*\*(.+?)\*\*/g, '$1')
-    .replace(/__(.+?)__/g, '$1')
-    .replace(/\*(.+?)\*/g, '$1')
-    .replace(/_(.+?)_/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/^\s*[-*+]\s+/gm, '  - ')
-    .replace(/^\s*>\s?/gm, '  | ')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+function cleanBulletText(line: string): string {
+  return line.replace(/^\s*(?:[-*+]|(?:\d+\.))\s+/, '').trim();
 }
 
-function formatAttachmentSize(bytes: number): string {
-  if (!bytes || bytes <= 0) return '0 KB';
-  if (bytes < 1024) return `${bytes} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${Math.round(kb)} KB`;
-  return `${(kb / 1024).toFixed(1)} MB`;
+function normalizeBulletList(lines: string[]): string[] {
+  return lines
+    .map((line) => cleanBulletText(line))
+    .filter((line) => line.length > 0 && line !== '---');
+}
+
+/**
+ * Builds the strict body sections (used by /api/voice/parse so editor notes
+ * match the exact report sections without duplicating the top metadata header).
+ */
+export function buildStrictReportBodyMarkdown(
+  sections: StrictReportSectionsInput
+): string {
+  const blocks: string[] = [];
+
+  const equipment = normalizeBulletList(sections.equipmentSummary);
+  if (equipment.length > 0) {
+    blocks.push(
+      ['### **Equipment Summary**', ...equipment.map((item) => `* ${item}`)].join(
+        '\n'
+      )
+    );
+  }
+
+  const findings = normalizeBulletList(sections.keyFindings);
+  blocks.push(
+    [
+      '### **Key Findings & Troubleshooting**',
+      ...(findings.length > 0
+        ? findings.map((item) => `* ${item}`)
+        : ['* Site inspection and diagnostic checks completed.']),
+    ].join('\n')
+  );
+
+  const actionLines: string[] = [];
+  for (const act of sections.actionsTaken) {
+    const category = act.category.trim();
+    const detail = act.detail.trim();
+    if (!detail) continue;
+    if (category) {
+      actionLines.push(`* **${category}:** ${detail}`);
+    } else {
+      actionLines.push(`* ${detail}`);
+    }
+  }
+
+  const testingDetail = sections.testingAndHandover.trim();
+  const hasExplicitTesting = actionLines.some((l) =>
+    /testing,\s*verification\s*&\s*client\s*handover/i.test(l)
+  );
+  if (!hasExplicitTesting) {
+    actionLines.push(
+      `* **Testing, Verification & Client Handover:** ${
+        testingDetail ||
+        'Functional verification and system checks completed; system confirmed operational.'
+      }`
+    );
+  }
+
+  blocks.push(['### **Actions Taken**', ...actionLines].join('\n'));
+
+  const followUps = normalizeBulletList(sections.followUpItems);
+  if (followUps.length > 0) {
+    blocks.push(
+      [
+        '### **Follow-Up Action Items**',
+        ...followUps.map((item) => `* ${item}`),
+      ].join('\n')
+    );
+  }
+
+  return blocks.join('\n\n---\n\n');
+}
+
+interface ExtractedMarkdownSections {
+  hasStrictHeadings: boolean;
+  equipmentBullets: string[];
+  findingsBullets: string[];
+  actionsBullets: string[];
+  followUpBullets: string[];
+  unstructuredBullets: string[];
+}
+
+function parseEditorMarkdownSections(markdown: string): ExtractedMarkdownSections {
+  const result: ExtractedMarkdownSections = {
+    hasStrictHeadings: false,
+    equipmentBullets: [],
+    findingsBullets: [],
+    actionsBullets: [],
+    followUpBullets: [],
+    unstructuredBullets: [],
+  };
+
+  if (!markdown.trim()) return result;
+
+  type Bucket =
+    | 'none'
+    | 'header'
+    | 'equipment'
+    | 'findings'
+    | 'actions'
+    | 'followups';
+
+  let currentBucket: Bucket = 'none';
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || /^-{3,}$/.test(trimmed)) continue;
+
+    if (/^#{1,3}\s*\*?\*?service report\*?\*?/i.test(trimmed)) {
+      currentBucket = 'header';
+      result.hasStrictHeadings = true;
+      continue;
+    }
+
+    if (/^#{1,4}\s*\*?\*?equipment summary\*?\*?/i.test(trimmed)) {
+      currentBucket = 'equipment';
+      result.hasStrictHeadings = true;
+      continue;
+    }
+
+    if (
+      /^#{1,4}\s*\*?\*?(?:key findings(?:\s*&\s*troubleshooting)?|發現問題|findings|issues)/i.test(
+        trimmed
+      )
+    ) {
+      currentBucket = 'findings';
+      result.hasStrictHeadings = true;
+      continue;
+    }
+
+    if (
+      /^#{1,4}\s*\*?\*?(?:actions taken|現場檢查及處理|on-site work)/i.test(
+        trimmed
+      )
+    ) {
+      currentBucket = 'actions';
+      result.hasStrictHeadings = true;
+      continue;
+    }
+
+    if (
+      /^#{1,4}\s*\*?\*?(?:follow-?up action items?|follow-?up|跟進事項)/i.test(
+        trimmed
+      )
+    ) {
+      currentBucket = 'followups';
+      result.hasStrictHeadings = true;
+      continue;
+    }
+
+    // Skip top metadata bullets if user pasted a full report header into the editor
+    if (
+      currentBucket === 'header' &&
+      /^\*\s+\*\*(?:Date|Time|Prepared By|Client\s*\/\s*Project|Location):\*\*/i.test(
+        trimmed
+      )
+    ) {
+      continue;
+    }
+
+    const cleaned = cleanBulletText(trimmed);
+    if (!cleaned) continue;
+
+    switch (currentBucket) {
+      case 'equipment':
+        result.equipmentBullets.push(cleaned);
+        break;
+      case 'findings':
+        result.findingsBullets.push(cleaned);
+        break;
+      case 'actions':
+        result.actionsBullets.push(cleaned);
+        break;
+      case 'followups':
+        result.followUpBullets.push(cleaned);
+        break;
+      default:
+        result.unstructuredBullets.push(cleaned);
+        break;
+    }
+  }
+
+  return result;
+}
+
+function formatQuoteItemAsEquipmentBullet(
+  item: QuoteItem,
+  fallbackLocation: string
+): string {
+  const subsystem = fallbackLocation.trim() || 'On-Site AV System';
+  const makeModel = [item.equipmentName.trim(), item.modelOrSku.trim()]
+    .filter(Boolean)
+    .join(' ');
+  const label = makeModel || 'Hardware Item';
+  const qtyText =
+    item.unit && item.unit.trim().toLowerCase() !== 'pcs'
+      ? `Qty: ${item.quantity} ${item.unit.trim()}`
+      : `Qty: ${item.quantity}`;
+  const noteSuffix = item.engineeringNotes.trim()
+    ? ` — ${item.engineeringNotes.trim()}`
+    : '';
+  return `${subsystem} - ${label} (${qtyText})${noteSuffix}`;
 }
 
 function getDiagramReferenceLabel(
@@ -140,298 +319,252 @@ function getDiagramReferenceLabel(
   return custom ? `${prefix}-${index + 1} (${custom})` : `${prefix}-${index + 1}`;
 }
 
+function formatAttachmentSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 KB';
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${Math.round(kb)} KB`;
+  return `${(kb / 1024).toFixed(1)} MB`;
+}
+
+function dedupeStrings(items: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+function markdownToPlainText(md: string): string {
+  return md
+    .replace(/\r\n/g, '\n')
+    .replace(/^##\s+(.+)$/gm, (_, heading: string) => {
+      const clean = heading.replace(/\*\*/g, '').trim().toUpperCase();
+      return `${clean}\n${'='.repeat(clean.length)}`;
+    })
+    .replace(/^###\s+(.+)$/gm, (_, heading: string) => {
+      return heading.replace(/\*\*/g, '').trim().toUpperCase();
+    })
+    .replace(/^---$/gm, '------------------------------------------------------------')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^\*\s+/gm, '- ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function formatServiceReport(
-  report: ServiceReport
+  report: ServiceReport,
+  options: FormatReportOptions = {}
 ): FormattedReportOutput {
-  const onsitePhotos = report.photos.filter(
-    (p) => p.category === 'onsite_photo'
-  );
+  const parsed = parseEditorMarkdownSections(report.summaryNotesMarkdown);
+
+  // Build diagram lookup for linking in follow-up bullets
   const floorPlans = report.photos.filter((p) => p.category === 'floor_plan');
   const schematics = report.photos.filter(
     (p) => p.category === 'system_schematic'
+  );
+  const onsitePhotos = report.photos.filter(
+    (p) => p.category === 'onsite_photo'
   );
 
   const diagramLookup = new Map<string, string>();
   floorPlans.forEach((fp, idx) => {
     diagramLookup.set(
       fp.id,
-      `${getDiagramReferenceLabel(fp, idx)} — ${fp.caption || fp.fileName}`
+      `${getDiagramReferenceLabel(fp, idx)}${fp.caption ? `: ${fp.caption}` : ''}`
     );
   });
   schematics.forEach((sch, idx) => {
     diagramLookup.set(
       sch.id,
-      `${getDiagramReferenceLabel(sch, idx)} — ${sch.caption || sch.fileName}`
+      `${getDiagramReferenceLabel(sch, idx)}${sch.caption ? `: ${sch.caption}` : ''}`
     );
   });
 
-  const taskRef = report.taskCustomId
-    ? `${report.taskCustomId}${report.taskId ? ` (${report.taskId})` : ''}`
-    : report.taskId ?? 'Ad-Hoc / Unlinked';
-
+  // 1. Header fields
   const timeRange =
     report.startTime && report.endTime
       ? `${report.startTime} – ${report.endTime}`
       : report.startTime || report.endTime || 'N/A';
 
-  const durationText = formatDuration(report.workDurationMinutes);
-  const statusText = STATUS_LABELS[report.serviceStatus];
+  const clientProjectParts = [
+    report.clientName.trim(),
+    report.taskTitle.trim() || report.projectName.trim(),
+  ].filter(Boolean);
+  const clientProjectLine =
+    clientProjectParts.length > 0
+      ? clientProjectParts.join(' - ')
+      : 'N/A';
 
-  // =====================
-  // 1. MARKDOWN FORMAT
-  // =====================
-  const mdLines: string[] = [];
-  mdLines.push(`# Field Service Report — ${report.taskTitle || 'Untitled Service Visit'}`);
-  mdLines.push('');
-  mdLines.push('## Service Overview');
-  mdLines.push(`- **Client:** ${report.clientName || 'N/A'}`);
-  mdLines.push(`- **Project / List:** ${report.projectName || 'N/A'}${report.listName ? ` / ${report.listName}` : ''}`);
-  if (report.siteLocation) {
-    mdLines.push(`- **Site Location:** ${report.siteLocation}`);
-  }
-  mdLines.push(`- **ClickUp Task Ref:** \`${taskRef}\``);
-  mdLines.push(`- **Technician:** ${report.technicianName || 'N/A'}`);
-  mdLines.push(`- **Service Date & Time:** ${report.serviceDate || 'N/A'} (${timeRange})`);
-  mdLines.push(`- **Work Time Tracked:** **${durationText}**`);
-  mdLines.push(`- **Service Status:** ${statusText}`);
-  mdLines.push('');
+  const locationLine = report.siteLocation.trim() || 'N/A';
+  const preparedBy = report.technicianName.trim() || 'Technician';
+  const dateLine = report.serviceDate.trim() || 'N/A';
 
-  mdLines.push('## Service Notes & Technical Findings');
-  mdLines.push(
-    report.summaryNotesMarkdown.trim() || '_No service notes recorded._'
+  const blocks: string[] = [];
+
+  blocks.push(
+    [
+      '## Service Report',
+      '',
+      `* **Date:** ${dateLine}`,
+      `* **Time:** ${timeRange}`,
+      `* **Prepared By:** ${preparedBy}`,
+      `* **Client / Project:** ${clientProjectLine}`,
+      `* **Location:** ${locationLine}`,
+    ].join('\n')
   );
-  mdLines.push('');
 
-  // On-Site Photos
-  mdLines.push(`## On-Site Service Photos (${onsitePhotos.length})`);
-  if (onsitePhotos.length === 0) {
-    mdLines.push('_No on-site photos attached._');
-  } else {
-    onsitePhotos.forEach((photo, idx) => {
-      const caption = photo.caption.trim() || 'No caption';
-      mdLines.push(
-        `${idx + 1}. **${caption}** — \`${photo.fileName}\` (${formatAttachmentSize(photo.sizeBytes)})`
-      );
-    });
-  }
-  mdLines.push('');
+  // 2. Equipment Summary (Optional — omit entirely when no hardware is involved)
+  const hardwareFromForm = report.quoteItems
+    .filter((q) => q.equipmentName.trim() || q.modelOrSku.trim())
+    .map((q) => formatQuoteItemAsEquipmentBullet(q, report.siteLocation || report.projectName));
 
-  // Floor Plans & Schematics (explicitly separated)
-  const totalDiagrams = floorPlans.length + schematics.length;
-  mdLines.push(
-    `## Floor Plans & System Schematics / 平面圖及線路圖 (${totalDiagrams})`
-  );
-  if (totalDiagrams === 0) {
-    mdLines.push('_No floor plans or system schematics attached._');
-  } else {
-    if (floorPlans.length > 0) {
-      mdLines.push('### Floor Plans (平面圖)');
-      floorPlans.forEach((fp, idx) => {
-        const ref = getDiagramReferenceLabel(fp, idx);
-        const caption = fp.caption.trim() || 'No description';
-        mdLines.push(
-          `- **${ref}:** ${caption} — \`${fp.fileName}\` (${formatAttachmentSize(fp.sizeBytes)})`
-        );
-      });
-    }
-    if (schematics.length > 0) {
-      mdLines.push('### System Schematics / Wiring Diagrams (線路圖)');
-      schematics.forEach((sch, idx) => {
-        const ref = getDiagramReferenceLabel(sch, idx);
-        const caption = sch.caption.trim() || 'No description';
-        mdLines.push(
-          `- **${ref}:** ${caption} — \`${sch.fileName}\` (${formatAttachmentSize(sch.sizeBytes)})`
-        );
-      });
-    }
-  }
-  mdLines.push('');
+  const equipmentBullets = dedupeStrings([
+    ...parsed.equipmentBullets,
+    ...hardwareFromForm,
+  ]);
 
-  // Follow-Up Actions
-  mdLines.push(`## Follow-Up Actions (${report.followUps.length})`);
-  if (report.followUps.length === 0) {
-    mdLines.push('_No follow-up actions required._');
-  } else {
-    report.followUps.forEach((item) => {
-      const check = item.completed ? 'x' : ' ';
-      const meta: string[] = [];
-      if (item.priority) meta.push(`Priority: ${item.priority.toUpperCase()}`);
-      if (item.assignee.trim()) meta.push(`Owner: ${item.assignee.trim()}`);
-      if (item.dueDate.trim()) meta.push(`Due: ${item.dueDate.trim()}`);
-      const metaStr = meta.length > 0 ? ` _(${meta.join(' | ')})_` : '';
-      mdLines.push(`- [${check}] **${item.title.trim() || 'Untitled follow-up'}**${metaStr}`);
-      if (item.notes.trim()) {
-        mdLines.push(`  - Notes: ${item.notes.trim()}`);
-      }
-      if (item.linkedAttachmentIds.length > 0) {
-        const linkedNames = item.linkedAttachmentIds
-          .map((id) => diagramLookup.get(id))
-          .filter(Boolean);
-        if (linkedNames.length > 0) {
-          mdLines.push(`  - Linked Diagrams: ${linkedNames.join('; ')}`);
-        }
-      }
-    });
-  }
-  mdLines.push('');
-
-  // Quote & Upgrade Handoff
-  mdLines.push(
-    `## Quote & Upgrade Recommendations — Handoff for Sales/Quoting (${report.quoteItems.length})`
-  );
-  mdLines.push(
-    '> _Engineering handoff only (for quoting/sales team review; not final commercial pricing)._'
-  );
-  if (report.quoteHandoffSummary.trim()) {
-    mdLines.push('');
-    mdLines.push(`**Handoff Summary:** ${report.quoteHandoffSummary.trim()}`);
-  }
-  mdLines.push('');
-  if (report.quoteItems.length === 0) {
-    mdLines.push('_No equipment replacements or upgrade items recommended._');
-  } else {
-    mdLines.push(
-      '| Equipment / Part | Model / SKU | Qty | Type | Urgency | Engineering Notes |'
+  if (equipmentBullets.length > 0) {
+    blocks.push(
+      [
+        '### **Equipment Summary**',
+        ...equipmentBullets.map((item) => `* ${item}`),
+      ].join('\n')
     );
-    mdLines.push('| --- | --- | --- | --- | --- | --- |');
-    report.quoteItems.forEach((item) => {
-      const esc = (v: string) => v.replace(/\|/g, '\\|').replace(/\n/g, ' ');
-      mdLines.push(
-        `| ${esc(item.equipmentName || 'TBD')} | ${esc(item.modelOrSku || '-')} | ${item.quantity} ${esc(item.unit || 'pcs')} | ${PROPOSAL_TYPE_LABELS[item.proposalType]} | ${URGENCY_LABELS[item.urgency]} | ${esc(item.engineeringNotes || '-')} |`
-      );
-    });
   }
 
-  // =====================
-  // 2. PLAIN TEXT FORMAT
-  // =====================
-  const txtLines: string[] = [];
-  txtLines.push('============================================================');
-  txtLines.push(`FIELD SERVICE REPORT: ${report.taskTitle || 'Untitled Service Visit'}`);
-  txtLines.push('============================================================');
-  txtLines.push(`Client:            ${report.clientName || 'N/A'}`);
-  txtLines.push(
-    `Project / List:    ${report.projectName || 'N/A'}${report.listName ? ` / ${report.listName}` : ''}`
+  // 3. Key Findings & Troubleshooting (Required)
+  const findingsBullets = dedupeStrings([
+    ...parsed.findingsBullets,
+    ...(!parsed.hasStrictHeadings ? parsed.unstructuredBullets : []),
+  ]);
+
+  blocks.push(
+    [
+      '### **Key Findings & Troubleshooting**',
+      ...(findingsBullets.length > 0
+        ? findingsBullets.map((item) => `* ${item}`)
+        : ['* Initial site check and diagnostic review performed.']),
+    ].join('\n')
   );
-  if (report.siteLocation) {
-    txtLines.push(`Site Location:     ${report.siteLocation}`);
+
+  // 4. Actions Taken (Required, including Testing, Verification & Client Handover)
+  const actionsBullets = dedupeStrings(parsed.actionsBullets).map((line) => {
+    // Ensure bold category prefix if already formatted as "Category: detail"
+    if (/^\*\*[^*]+:\*\*/.test(line)) return line;
+    const colonMatch = /^([^:]{2,42}):\s+(.+)$/.exec(line);
+    if (colonMatch && colonMatch[1] && colonMatch[2]) {
+      return `**${colonMatch[1].trim()}:** ${colonMatch[2].trim()}`;
+    }
+    return line;
+  });
+
+  const hasHandoverBullet = actionsBullets.some((line) =>
+    /testing,\s*verification\s*&\s*client\s*handover/i.test(line)
+  );
+
+  if (actionsBullets.length === 0) {
+    actionsBullets.push(
+      '**On-Site Service:** Completed on-site troubleshooting and system adjustments as documented above.'
+    );
   }
-  txtLines.push(`ClickUp Task Ref:  ${taskRef}`);
-  txtLines.push(`Technician:        ${report.technicianName || 'N/A'}`);
-  txtLines.push(`Service Date/Time: ${report.serviceDate || 'N/A'} (${timeRange})`);
-  txtLines.push(`Work Time Tracked: ${durationText}`);
-  txtLines.push(`Service Status:    ${statusText}`);
-  txtLines.push('');
 
-  txtLines.push('------------------------------------------------------------');
-  txtLines.push('1. SERVICE NOTES & TECHNICAL FINDINGS');
-  txtLines.push('------------------------------------------------------------');
-  txtLines.push(stripMarkdownToPlainText(report.summaryNotesMarkdown));
-  txtLines.push('');
+  if (!hasHandoverBullet) {
+    const statusNote =
+      report.serviceStatus === 'completed'
+        ? 'Completed functional verification and system checks; confirmed operational and handed over to client.'
+        : report.serviceStatus === 'pending_parts'
+          ? 'Completed interim functional checks; system remains pending replacement hardware as noted below.'
+          : report.serviceStatus === 'monitoring'
+            ? 'Completed functional verification; system handed over under client monitoring.'
+            : 'Completed interim testing and updated client on required follow-up steps.';
+    actionsBullets.push(`**Testing, Verification & Client Handover:** ${statusNote}`);
+  }
 
-  txtLines.push('------------------------------------------------------------');
-  txtLines.push(`2. ON-SITE SERVICE PHOTOS (${onsitePhotos.length})`);
-  txtLines.push('------------------------------------------------------------');
-  if (onsitePhotos.length === 0) {
-    txtLines.push('None attached.');
-  } else {
+  blocks.push(
+    ['### **Actions Taken**', ...actionsBullets.map((item) => `* ${item}`)].join(
+      '\n'
+    )
+  );
+
+  // 5. Follow-Up Action Items (Optional — omit entirely if job is complete with no open items)
+  const followUpFromForm = report.followUps
+    .filter((f) => f.title.trim())
+    .map((f) => {
+      const meta: string[] = [];
+      if (f.assignee.trim()) meta.push(`Owner: ${f.assignee.trim()}`);
+      if (f.dueDate.trim()) meta.push(`Due: ${f.dueDate.trim()}`);
+      if (f.priority && f.priority !== 'medium') {
+        meta.push(`Priority: ${f.priority.toUpperCase()}`);
+      }
+      const metaSuffix = meta.length > 0 ? ` (${meta.join(' | ')})` : '';
+      const notesSuffix = f.notes.trim() ? ` — ${f.notes.trim()}` : '';
+      const linkedNames = f.linkedAttachmentIds
+        .map((id) => diagramLookup.get(id))
+        .filter(Boolean);
+      const diagramSuffix =
+        linkedNames.length > 0 ? ` [Ref: ${linkedNames.join('; ')}]` : '';
+      const donePrefix = f.completed ? '[Completed] ' : '';
+      return `${donePrefix}${f.title.trim()}${metaSuffix}${notesSuffix}${diagramSuffix}`;
+    });
+
+  const quoteSummaryFollowUp = report.quoteHandoffSummary.trim()
+    ? [`Quote / Sales Handoff: ${report.quoteHandoffSummary.trim()}`]
+    : [];
+
+  const allFollowUps = dedupeStrings([
+    ...parsed.followUpBullets,
+    ...followUpFromForm,
+    ...quoteSummaryFollowUp,
+  ]);
+
+  if (allFollowUps.length > 0) {
+    blocks.push(
+      [
+        '### **Follow-Up Action Items**',
+        ...allFollowUps.map((item) => `* ${item}`),
+      ].join('\n')
+    );
+  }
+
+  // Optional Attachments Index (off by default to preserve strict template)
+  if (
+    options.includeAttachmentsIndex &&
+    (onsitePhotos.length > 0 || floorPlans.length > 0 || schematics.length > 0)
+  ) {
+    const attLines: string[] = ['### **Attachments Reference**'];
     onsitePhotos.forEach((photo, idx) => {
-      txtLines.push(
-        `  ${idx + 1}. ${photo.caption.trim() || 'No caption'} [${photo.fileName}, ${formatAttachmentSize(photo.sizeBytes)}]`
+      attLines.push(
+        `* **On-Site Photo #${idx + 1}:** ${photo.caption.trim() || 'No caption'} (\`${photo.fileName}\`, ${formatAttachmentSize(photo.sizeBytes)})`
       );
     });
-  }
-  txtLines.push('');
-
-  txtLines.push('------------------------------------------------------------');
-  txtLines.push(
-    `3. FLOOR PLANS & SYSTEM SCHEMATICS / 平面圖及線路圖 (${totalDiagrams})`
-  );
-  txtLines.push('------------------------------------------------------------');
-  if (totalDiagrams === 0) {
-    txtLines.push('None attached.');
-  } else {
-    if (floorPlans.length > 0) {
-      txtLines.push('Floor Plans (平面圖):');
-      floorPlans.forEach((fp, idx) => {
-        txtLines.push(
-          `  - ${getDiagramReferenceLabel(fp, idx)}: ${fp.caption.trim() || 'No description'} [${fp.fileName}]`
-        );
-      });
-    }
-    if (schematics.length > 0) {
-      txtLines.push('System Schematics / Wiring Diagrams (線路圖):');
-      schematics.forEach((sch, idx) => {
-        txtLines.push(
-          `  - ${getDiagramReferenceLabel(sch, idx)}: ${sch.caption.trim() || 'No description'} [${sch.fileName}]`
-        );
-      });
-    }
-  }
-  txtLines.push('');
-
-  txtLines.push('------------------------------------------------------------');
-  txtLines.push(`4. FOLLOW-UP ACTIONS (${report.followUps.length})`);
-  txtLines.push('------------------------------------------------------------');
-  if (report.followUps.length === 0) {
-    txtLines.push('No follow-up actions required.');
-  } else {
-    report.followUps.forEach((item, idx) => {
-      const box = item.completed ? '[DONE]' : '[OPEN]';
-      const meta = [
-        item.priority ? `Priority: ${item.priority.toUpperCase()}` : '',
-        item.assignee.trim() ? `Owner: ${item.assignee.trim()}` : '',
-        item.dueDate.trim() ? `Due: ${item.dueDate.trim()}` : '',
-      ]
-        .filter(Boolean)
-        .join(' | ');
-      txtLines.push(
-        `  ${idx + 1}. ${box} ${item.title.trim() || 'Untitled follow-up'}${meta ? ` (${meta})` : ''}`
+    floorPlans.forEach((fp, idx) => {
+      attLines.push(
+        `* **Floor Plan (平面圖) ${getDiagramReferenceLabel(fp, idx)}:** ${fp.caption.trim() || 'No description'} (\`${fp.fileName}\`)`
       );
-      if (item.notes.trim()) {
-        txtLines.push(`     Notes: ${item.notes.trim()}`);
-      }
-      if (item.linkedAttachmentIds.length > 0) {
-        const linkedNames = item.linkedAttachmentIds
-          .map((id) => diagramLookup.get(id))
-          .filter(Boolean);
-        if (linkedNames.length > 0) {
-          txtLines.push(`     Linked Diagrams: ${linkedNames.join('; ')}`);
-        }
-      }
     });
-  }
-  txtLines.push('');
-
-  txtLines.push('------------------------------------------------------------');
-  txtLines.push(
-    `5. QUOTE & UPGRADE HANDOFF FOR SALES (${report.quoteItems.length})`
-  );
-  txtLines.push('(Engineering handoff notes only — not final pricing)');
-  txtLines.push('------------------------------------------------------------');
-  if (report.quoteHandoffSummary.trim()) {
-    txtLines.push(`Handoff Summary: ${report.quoteHandoffSummary.trim()}`);
-    txtLines.push('');
-  }
-  if (report.quoteItems.length === 0) {
-    txtLines.push('No equipment or upgrade items recommended.');
-  } else {
-    report.quoteItems.forEach((item, idx) => {
-      txtLines.push(
-        `  ${idx + 1}. ${item.equipmentName || 'TBD'}${item.modelOrSku ? ` (${item.modelOrSku})` : ''} x ${item.quantity} ${item.unit || 'pcs'}`
+    schematics.forEach((sch, idx) => {
+      attLines.push(
+        `* **System Schematic (線路圖) ${getDiagramReferenceLabel(sch, idx)}:** ${sch.caption.trim() || 'No description'} (\`${sch.fileName}\`)`
       );
-      txtLines.push(
-        `     Type: ${PROPOSAL_TYPE_LABELS[item.proposalType]} | Urgency: ${URGENCY_LABELS[item.urgency]}`
-      );
-      if (item.engineeringNotes.trim()) {
-        txtLines.push(`     Engineering Notes: ${item.engineeringNotes.trim()}`);
-      }
     });
+    blocks.push(attLines.join('\n'));
   }
+
+  const markdown = blocks.join('\n\n---\n\n');
+  const plainText = markdownToPlainText(markdown);
 
   return {
-    markdown: mdLines.join('\n').trim(),
-    plainText: txtLines.join('\n').trim(),
+    markdown,
+    plainText,
     generatedAt: new Date().toISOString(),
   };
 }
