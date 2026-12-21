@@ -34,6 +34,19 @@ export interface UserProfile {
   serverConfigured?: boolean;
 }
 
+export interface ClickUpDiagnostics {
+  clickupHttpStatus: number;
+  queryUsed: string;
+  rawTasksCount: number;
+  postFilteredCount: number;
+  pagesFetched: number;
+  lastPage: boolean;
+  tokenOwnerUserId?: string;
+  tokenOwnerUsername?: string;
+  configuredTeamIdMatchesTokenTeams?: boolean;
+  accessibleTeams?: Array<{ id: string; name: string }>;
+}
+
 export interface ClickUpTasksResponse {
   tasks: ClickUpTask[];
   source: 'clickup' | 'mock' | 'unconfigured';
@@ -45,6 +58,7 @@ export interface ClickUpTasksResponse {
   pagesFetched?: number;
   fetchedAt: string;
   notice?: string;
+  diagnostics?: ClickUpDiagnostics;
 }
 
 export type AttachmentCategory =

@@ -322,12 +322,76 @@ export interface FetchAssignedTasksOptions {
   technicianKey?: string;
   userIdOverride?: string;
   search?: string;
+  includeDebug?: boolean;
+}
+
+async function fetchSafeClickUpAccountDiagnostics(
+  apiToken: string,
+  configuredTeamId: string
+): Promise<{
+  tokenOwnerUserId?: string;
+  tokenOwnerUsername?: string;
+  configuredTeamIdMatchesTokenTeams?: boolean;
+  accessibleTeams?: Array<{ id: string; name: string }>;
+}> {
+  const out: {
+    tokenOwnerUserId?: string;
+    tokenOwnerUsername?: string;
+    configuredTeamIdMatchesTokenTeams?: boolean;
+    accessibleTeams?: Array<{ id: string; name: string }>;
+  } = {};
+
+  try {
+    const [userRes, teamRes] = await Promise.all([
+      fetch(`${CLICKUP_API_BASE}/user`, {
+        method: 'GET',
+        headers: { Authorization: apiToken },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
+      }),
+      fetch(`${CLICKUP_API_BASE}/team`, {
+        method: 'GET',
+        headers: { Authorization: apiToken },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
+      }),
+    ]);
+
+    if (userRes.ok) {
+      const userData = (await userRes.json()) as {
+        user?: { id?: number | string; username?: string };
+      };
+      if (userData.user?.id !== undefined) {
+        out.tokenOwnerUserId = String(userData.user.id);
+      }
+      if (userData.user?.username) {
+        out.tokenOwnerUsername = userData.user.username;
+      }
+    }
+
+    if (teamRes.ok) {
+      const teamData = (await teamRes.json()) as {
+        teams?: Array<{ id?: number | string; name?: string }>;
+      };
+      const teams = (teamData.teams ?? [])
+        .filter((t) => t.id !== undefined)
+        .map((t) => ({ id: String(t.id), name: t.name ?? '' }));
+      out.accessibleTeams = teams;
+      out.configuredTeamIdMatchesTokenTeams = teams.some(
+        (t) => t.id === configuredTeamId
+      );
+    }
+  } catch {
+    // Diagnostics are best-effort only
+  }
+
+  return out;
 }
 
 export async function fetchAssignedClickUpTasks(
   options: FetchAssignedTasksOptions = {}
 ): Promise<ClickUpTasksResponse> {
-  const { technicianKey, userIdOverride, search } = options;
+  const { technicianKey, userIdOverride, search, includeDebug } = options;
   const cleanUserIdOverride = userIdOverride?.trim() || '';
   const rosterState = loadServerTechnicianRoster();
   const publicTechnicians = rosterState.roster.map(toPublicTechnicianOption);
@@ -477,24 +541,31 @@ export async function fetchAssignedClickUpTasks(
     };
   }
 
-  // Case 3: Paginated ClickUp API v2 query strictly scoped to this single technician's clickupUserId
-  // Fetches ALL pages (open, in-progress, pending, etc.) without arbitrary truncation.
+  // Case 3: Paginated ClickUp API v2 query strictly scoped to this single technician's clickupUserId.
+  // Uses literal unencoded `assignees[]=<id>`, `subtasks=true`, `include_closed=true`,
+  // and `order_by=updated&reverse=true` so newly created tasks and all status types appear reliably.
   const seenIds = new Set<string>();
   const allStrictlyAssigned: ClickUpRawTask[] = [];
   let pagesFetched = 0;
+  let rawTasksCount = 0;
+  let lastHttpStatus = 200;
+  let reachedLastPage = false;
+  let lastQueryUsed = '';
 
   try {
     for (let page = 0; page < MAX_CLICKUP_PAGES; page += 1) {
-      const params = new URLSearchParams({
-        include_closed: 'false',
-        subtasks: 'true',
-        order_by: 'due_date',
-        page: String(page),
-      });
-      params.append('assignees[]', effectiveTech.clickupUserId);
+      const queryString = [
+        `assignees[]=${encodeURIComponent(effectiveTech.clickupUserId)}`,
+        'subtasks=true',
+        'include_closed=true',
+        'order_by=updated',
+        'reverse=true',
+        `page=${page}`,
+      ].join('&');
+      lastQueryUsed = queryString;
 
       const response = await fetch(
-        `${CLICKUP_API_BASE}/team/${encodeURIComponent(teamId)}/task?${params.toString()}`,
+        `${CLICKUP_API_BASE}/team/${encodeURIComponent(teamId)}/task?${queryString}`,
         {
           method: 'GET',
           headers: {
@@ -506,12 +577,19 @@ export async function fetchAssignedClickUpTasks(
         }
       );
 
+      lastHttpStatus = response.status;
+
       if (!response.ok) {
         const errorText = await response.text().catch(() => '');
-        // If we already collected earlier pages, keep them with a warning; otherwise return empty
+        console.warn(
+          `[ClickUp] GET /team/${teamId}/task?${queryString} -> HTTP ${response.status}: ${errorText.slice(0, 200)}`
+        );
         if (allStrictlyAssigned.length > 0) {
           break;
         }
+        const accountDiag = includeDebug
+          ? await fetchSafeClickUpAccountDiagnostics(apiToken, teamId)
+          : undefined;
         return {
           tasks: [],
           source: 'clickup',
@@ -521,7 +599,20 @@ export async function fetchAssignedClickUpTasks(
           totalFetched: 0,
           pagesFetched,
           fetchedAt,
-          notice: `ClickUp API returned HTTP ${response.status}${errorText ? ` (${errorText.slice(0, 120)})` : ''}. Verify CLICKUP_API_KEY, CLICKUP_TEAM_ID, and ${effectiveTech.name}'s ClickUp User ID.`,
+          notice: `ClickUp API returned HTTP ${response.status}${errorText ? ` (${errorText.slice(0, 140)})` : ''}. Verify CLICKUP_API_TOKEN, CLICKUP_TEAM_ID, and ${effectiveTech.name}'s ClickUp User ID (${effectiveTech.clickupUserId}).`,
+          ...(includeDebug
+            ? {
+                diagnostics: {
+                  clickupHttpStatus: lastHttpStatus,
+                  queryUsed: lastQueryUsed,
+                  rawTasksCount,
+                  postFilteredCount: 0,
+                  pagesFetched,
+                  lastPage: false,
+                  ...accountDiag,
+                },
+              }
+            : {}),
         };
       }
 
@@ -529,20 +620,33 @@ export async function fetchAssignedClickUpTasks(
       pagesFetched += 1;
 
       const batch = payload.tasks ?? [];
+      rawTasksCount += batch.length;
       for (const rawTask of batch) {
-        if (!seenIds.has(rawTask.id) && isTaskStrictlyAssignedToTechnician(rawTask, effectiveTech)) {
+        if (
+          !seenIds.has(rawTask.id) &&
+          isTaskStrictlyAssignedToTechnician(rawTask, effectiveTech)
+        ) {
           seenIds.add(rawTask.id);
           allStrictlyAssigned.push(rawTask);
         }
       }
 
       if (payload.last_page === true || batch.length === 0) {
+        reachedLastPage = true;
         break;
       }
     }
 
+    console.info(
+      `[ClickUp] user=${effectiveTech.clickupUserId} status=${lastHttpStatus} pages=${pagesFetched} raw=${rawTasksCount} matched=${allStrictlyAssigned.length}`
+    );
+
     const mapped = allStrictlyAssigned.map(mapRawTask);
     const filtered = filterBySearch(mapped);
+
+    const accountDiag = includeDebug
+      ? await fetchSafeClickUpAccountDiagnostics(apiToken, teamId)
+      : undefined;
 
     return {
       tasks: filtered,
@@ -555,7 +659,20 @@ export async function fetchAssignedClickUpTasks(
       fetchedAt,
       ...(filtered.length === 0
         ? {
-            notice: `No open ClickUp tasks currently assigned to ${effectiveTech.name}.`,
+            notice: `No ClickUp tasks found assigned to ${effectiveTech.name} (ClickUp ID ${effectiveTech.clickupUserId}).`,
+          }
+        : {}),
+      ...(includeDebug
+        ? {
+            diagnostics: {
+              clickupHttpStatus: lastHttpStatus,
+              queryUsed: lastQueryUsed,
+              rawTasksCount,
+              postFilteredCount: allStrictlyAssigned.length,
+              pagesFetched,
+              lastPage: reachedLastPage,
+              ...accountDiag,
+            },
           }
         : {}),
     };

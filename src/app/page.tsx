@@ -47,8 +47,8 @@ const ACTIVE_USER_STORAGE_KEY = 'clickup_voice_report_active_user_v2';
 const DEFAULT_PRIMARY_USER: UserProfile = {
   id: 'jacky',
   name: 'Jacky',
-  clickupUserId: '',
-  serverConfigured: false,
+  clickupUserId: '36838791',
+  serverConfigured: true,
 };
 
 function readStoredUsers(): UserProfile[] | null {
@@ -64,8 +64,12 @@ function readStoredUsers(): UserProfile[] | null {
       const obj = item as Record<string, unknown>;
       const id = typeof obj.id === 'string' ? obj.id.trim().toLowerCase() : '';
       const name = typeof obj.name === 'string' ? obj.name.trim() : '';
-      const clickupUserId =
+      let clickupUserId =
         typeof obj.clickupUserId === 'string' ? obj.clickupUserId.trim() : '';
+      // Heal stale localStorage entries where Jacky had an empty ClickUp User ID
+      if (id === 'jacky' && !clickupUserId) {
+        clickupUserId = DEFAULT_PRIMARY_USER.clickupUserId;
+      }
       if (id && name) {
         clean.push({
           id,
@@ -148,6 +152,9 @@ export default function HomePage() {
     if (storedUsers && storedUsers.length > 0) {
       initialUsers = storedUsers;
       setHadLocalUserList(true);
+      saveStoredUsers(storedUsers);
+    } else {
+      saveStoredUsers(initialUsers);
     }
     setUsers(initialUsers);
 
@@ -189,12 +196,15 @@ export default function HomePage() {
     }
 
     setUsers((prev) => {
-      // If user had no saved list yet and server env configured multiple technicians, seed from server
+      // If user had no saved list yet and server env configured technicians, seed from server while preserving Jacky's default ID
       if (!hadLocalUserList && tasksState.technicians.some((t) => t.configured)) {
+        const prevMap = new Map(prev.map((u) => [u.id, u.clickupUserId]));
         const seeded: UserProfile[] = tasksState.technicians.map((t) => ({
           id: t.key,
           name: t.name,
-          clickupUserId: '',
+          clickupUserId:
+            prevMap.get(t.key) ||
+            (t.key === 'jacky' ? DEFAULT_PRIMARY_USER.clickupUserId : ''),
           serverConfigured: t.configured,
         }));
         saveStoredUsers(seeded);

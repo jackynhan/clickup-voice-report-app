@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { fetchAssignedClickUpTasks } from '@/services/clickupReadService';
 
 export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 export async function GET(request: NextRequest) {
   const search = request.nextUrl.searchParams.get('search') ?? undefined;
@@ -9,17 +10,19 @@ export async function GET(request: NextRequest) {
     request.nextUrl.searchParams.get('technician') ?? undefined;
   const userIdOverride =
     request.nextUrl.searchParams.get('userId') ?? undefined;
+  const includeDebug = request.nextUrl.searchParams.get('debug') === '1';
 
   const result = await fetchAssignedClickUpTasks({
     technicianKey,
     userIdOverride,
     search,
+    includeDebug,
   });
 
   return NextResponse.json(result, {
     status: 200,
     headers: {
-      'Cache-Control': 'no-store, max-age=0',
+      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
     },
   });
 }

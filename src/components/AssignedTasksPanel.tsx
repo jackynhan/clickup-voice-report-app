@@ -85,7 +85,12 @@ function getTaskCategoriesForDimension(
   dimension: FilterDimension
 ): string[] {
   if (dimension === 'list') {
-    const label = task.listName?.trim() || task.folderName?.trim() || task.project?.trim();
+    const folder = task.folderName?.trim();
+    const list = task.listName?.trim();
+    if (folder && list && folder.toLowerCase() !== list.toLowerCase()) {
+      return [`${folder} / ${list}`];
+    }
+    const label = list || folder || task.project?.trim();
     return label ? [label] : [];
   }
   if (dimension === 'status') {
@@ -94,7 +99,10 @@ function getTaskCategoriesForDimension(
   }
   // dimension === 'tag'
   const tags = (task.tags ?? []).map((t) => t.trim()).filter(Boolean);
-  if (task.priority === 'urgent' && !tags.some((t) => t.toLowerCase() === 'urgent')) {
+  if (
+    task.priority === 'urgent' &&
+    !tags.some((t) => t.toLowerCase() === 'urgent')
+  ) {
     tags.push('Urgent');
   }
   return tags;
