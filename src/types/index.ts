@@ -191,6 +191,7 @@ export interface ParsedActionItem {
 
 export interface VoiceParseResponse {
   provider: 'gemini' | 'openai' | 'heuristic';
+  modelUsed?: string;
   formattedMarkdown: string;
   equipmentSummary?: string[];
   keyFindings?: string[];

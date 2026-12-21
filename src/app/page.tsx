@@ -482,7 +482,7 @@ export default function HomePage() {
                 ClickUp Voice Service Report
               </h1>
               <p className="truncate text-[11px] text-slate-500">
-                AV Field Reporting · Read-Only ClickUp
+                AV Field Reporting · ClickUp Sync
               </p>
             </div>
           </div>
@@ -604,7 +604,7 @@ export default function HomePage() {
 
             <VoiceMarkdownEditor
               value={report.summaryNotesMarkdown}
-              speechLang={report.speechLang}
+              rawTranscript={report.rawTranscript}
               taskContext={{
                 taskTitle: report.taskTitle,
                 clientName: report.clientName,
@@ -619,7 +619,6 @@ export default function HomePage() {
               onChange={(summaryNotesMarkdown) =>
                 updateReport({ summaryNotesMarkdown })
               }
-              onSpeechLangChange={(speechLang) => updateReport({ speechLang })}
               onRawTranscriptUpdate={(rawTranscript) =>
                 updateReport({ rawTranscript })
               }
@@ -772,6 +771,9 @@ export default function HomePage() {
         autoSaveOnCopy={modalAutoSave}
         onClose={() => setPreviewModalReport(null)}
         onSaveReport={handleSaveCurrentReport}
+        onPostedToClickUp={(title) =>
+          showToast(`Posted report to ClickUp task: ${title}`)
+        }
       />
 
       {/* Toast Notification */}

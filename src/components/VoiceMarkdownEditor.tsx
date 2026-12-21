@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import {
   AlertTriangle,
@@ -14,6 +14,7 @@ import {
   Loader2,
   Mic,
   MicOff,
+  RotateCcw,
   Sparkles,
   Wand2,
 } from 'lucide-react';
@@ -28,7 +29,7 @@ import type {
 
 interface VoiceMarkdownEditorProps {
   value: string;
-  speechLang: string;
+  rawTranscript?: string;
   taskContext: {
     taskTitle: string;
     clientName: string;
@@ -41,7 +42,6 @@ interface VoiceMarkdownEditorProps {
     serviceStatus: ServiceStatus;
   };
   onChange: (nextMarkdown: string) => void;
-  onSpeechLangChange: (lang: string) => void;
   onRawTranscriptUpdate?: (transcript: string) => void;
   onApplyParsedSuggestions: (payload: {
     followUps: SuggestedFollowUp[];
@@ -49,12 +49,6 @@ interface VoiceMarkdownEditorProps {
     durationMinutes: number | null;
   }) => void;
 }
-
-const SPEECH_LANGUAGES = [
-  { code: 'zh-HK', label: '廣東話 (zh-HK)' },
-  { code: 'en-US', label: 'English (EN)' },
-  { code: 'zh-CN', label: '普通話 (zh-CN)' },
-];
 
 const DEMO_CANTONESE_NOTE =
   '今日喺18樓Boardroom檢查咗Q-SYS DSP同HDMI Matrix，做咗大約一個半鐘。發現Teams會議遠端有明顯回音，係AEC reference routing錯咗同埋USB-C線有接觸不良導致間中黑畫面。已經重新調整Q-SYS AEC設定同測試正常。下次需要跟進檢查枱底走線同埋更新線路圖。另外建議報價更換一條3米主動式USB-C線同加裝一隻Shure MXA920天花收音咪做升級。';
@@ -65,12 +59,49 @@ function formatTimer(seconds: number): string {
   return `${m}:${s}`;
 }
 
+function hasGeneratedSectionHeadings(text: string): boolean {
+  return /^#{2,4}\s*\*?\*?(?:Service Report|Equipment Summary|Key Findings|Actions Taken|Follow-Up Action Items)/im.test(
+    text
+  );
+}
+
+/**
+ * Strips previously generated Markdown headings and divider scaffolding
+ * so re-structuring edited notes never duplicates headers or nests bullets.
+ */
+function extractCleanSourceNotes(text: string): string {
+  if (!hasGeneratedSectionHeadings(text)) {
+    return text.trim();
+  }
+
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || /^-{3,}$/.test(trimmed)) continue;
+    if (
+      /^#{1,4}\s*\*?\*?(?:service report|equipment summary|key findings(?:\s*&\s*troubleshooting)?|actions taken|follow-?up action items?|attachments reference)\*?\*?/i.test(
+        trimmed
+      )
+    ) {
+      continue;
+    }
+    const clean = trimmed
+      .replace(/^(?:[-*+]|(?:\d+\.))\s+/, '')
+      .replace(/^\*\*([^*]{1,48}):\*\*\s*/, '$1: ')
+      .trim();
+    if (clean) out.push(clean);
+  }
+
+  return out.join('\n').trim() || text.trim();
+}
+
 export function VoiceMarkdownEditor({
   value,
-  speechLang,
+  rawTranscript = '',
   taskContext,
   onChange,
-  onSpeechLangChange,
   onRawTranscriptUpdate,
   onApplyParsedSuggestions,
 }: VoiceMarkdownEditorProps) {
@@ -80,33 +111,59 @@ export function VoiceMarkdownEditor({
   const [lastParseResult, setLastParseResult] =
     useState<VoiceParseResponse | null>(null);
   const [suggestionsApplied, setSuggestionsApplied] = useState(false);
+  const [lastStructuredOutput, setLastStructuredOutput] = useState<string>('');
+  const [rawNotesSnapshot, setRawNotesSnapshot] = useState<string>(rawTranscript);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const valueRef = useRef(value);
   valueRef.current = value;
+  const rawNotesRef = useRef(rawNotesSnapshot);
+  rawNotesRef.current = rawNotesSnapshot;
+
+  // Keep raw snapshot synced when switching between reports
+  useEffect(() => {
+    setRawNotesSnapshot(rawTranscript);
+    if (!value.trim()) {
+      setLastStructuredOutput('');
+      setLastParseResult(null);
+    }
+  }, [rawTranscript, value]);
 
   const handleFinalSegment = useCallback(
     (segment: string) => {
       const current = valueRef.current;
       const separator = current.trim().length > 0 ? '\n' : '';
-      const next = `${current}${separator}${segment}`;
-      onChange(next);
-      onRawTranscriptUpdate?.(next);
+      const nextValue = `${current}${separator}${segment}`;
+      onChange(nextValue);
+
+      // Preserve clean raw transcript separately so Structure stays idempotent
+      const currentRaw = rawNotesRef.current;
+      const rawSep = currentRaw.trim().length > 0 ? '\n' : '';
+      const nextRaw = `${currentRaw}${rawSep}${segment}`;
+      setRawNotesSnapshot(nextRaw);
+      onRawTranscriptUpdate?.(nextRaw);
     },
     [onChange, onRawTranscriptUpdate]
   );
 
+  // Silently defaults to zh-HK (or NEXT_PUBLIC_SPEECH_LANG) for seamless mixed Cantonese/English dictation
   const dictation = useVoiceDictation({
-    initialLang: speechLang,
     onFinalTranscript: handleFinalSegment,
   });
 
-  const handleLangSelect = (nextLang: string) => {
-    dictation.setLang(nextLang);
-    onSpeechLangChange(nextLang);
+  const handleManualTextChange = (nextText: string) => {
+    onChange(nextText);
+    if (!hasGeneratedSectionHeadings(nextText)) {
+      setRawNotesSnapshot(nextText);
+      onRawTranscriptUpdate?.(nextText);
+    }
   };
 
-  const insertMarkdownSnippet = (before: string, after = '', placeholder = '') => {
+  const insertMarkdownSnippet = (
+    before: string,
+    after = '',
+    placeholder = ''
+  ) => {
     const el = textareaRef.current;
     if (!el) {
       onChange(`${value}${value ? '\n' : ''}${before}${placeholder}${after}`);
@@ -127,15 +184,37 @@ export function VoiceMarkdownEditor({
     });
   };
 
+  const isAlreadyStructuredUnchanged = Boolean(
+    lastStructuredOutput.trim() &&
+      value.trim() === lastStructuredOutput.trim()
+  );
+
   const handleStructureWithAI = async () => {
-    const textToParse = value.trim();
-    if (!textToParse) {
-      setParseError('Dictate or type your service notes first before structuring.');
+    const trimmedValue = value.trim();
+    if (!trimmedValue) {
+      setParseError(
+        'Dictate or type your service notes first before structuring.'
+      );
+      return;
+    }
+
+    // Prevent redundant re-structuring when nothing has changed since the last pass
+    if (isAlreadyStructuredUnchanged) {
       return;
     }
 
     if (dictation.isListening) {
       dictation.stopListening();
+    }
+
+    // Snapshot raw notes before the first structure pass, or strip generated headers if re-structuring edits
+    let cleanSourceToSend = trimmedValue;
+    if (!hasGeneratedSectionHeadings(trimmedValue)) {
+      setRawNotesSnapshot(trimmedValue);
+      onRawTranscriptUpdate?.(trimmedValue);
+      cleanSourceToSend = trimmedValue;
+    } else {
+      cleanSourceToSend = extractCleanSourceNotes(trimmedValue);
     }
 
     setParsing(true);
@@ -147,8 +226,7 @@ export function VoiceMarkdownEditor({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          transcript: textToParse,
-          lang: dictation.lang,
+          transcript: cleanSourceToSend,
           taskContext,
         }),
       });
@@ -162,6 +240,7 @@ export function VoiceMarkdownEditor({
 
       const data = (await response.json()) as VoiceParseResponse;
       onChange(data.formattedMarkdown);
+      setLastStructuredOutput(data.formattedMarkdown);
       setLastParseResult(data);
     } catch (err) {
       setParseError(
@@ -170,6 +249,13 @@ export function VoiceMarkdownEditor({
     } finally {
       setParsing(false);
     }
+  };
+
+  const handleRestoreRawNotes = () => {
+    if (!rawNotesSnapshot.trim()) return;
+    onChange(rawNotesSnapshot);
+    setLastStructuredOutput('');
+    setParseError(null);
   };
 
   const handleApplySuggestions = () => {
@@ -188,6 +274,12 @@ export function VoiceMarkdownEditor({
       lastParseResult.suggestedQuoteItems.length > 0 ||
       lastParseResult.suggestedDurationMinutes !== null);
 
+  const canRestoreRaw = Boolean(
+    rawNotesSnapshot.trim() &&
+      value.trim() !== rawNotesSnapshot.trim() &&
+      hasGeneratedSectionHeadings(value)
+  );
+
   return (
     <section
       aria-labelledby="voice-editor-heading"
@@ -202,7 +294,7 @@ export function VoiceMarkdownEditor({
             2. Voice Dictation & Service Notes
           </h2>
           <p className="text-xs text-slate-500">
-            Dictate in Cantonese (zh-HK) or English, then structure into clean Markdown.
+            Speak or type naturally in Cantonese, Chinese, or English — AI auto-detects language and formats cleanly.
           </p>
         </div>
 
@@ -239,11 +331,10 @@ export function VoiceMarkdownEditor({
         </div>
       </div>
 
-      {/* Voice Control Deck */}
+      {/* Voice Control Deck (no manual language switcher — auto-detected) */}
       <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/90 p-3.5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          {/* Primary thumb-friendly dictation button */}
-          <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-1 items-center gap-2.5">
             <button
               id="btn-voice-dictate"
               type="button"
@@ -273,36 +364,48 @@ export function VoiceMarkdownEditor({
               id="btn-ai-structure"
               type="button"
               onClick={handleStructureWithAI}
-              disabled={parsing || !value.trim()}
-              className="inline-flex min-h-[50px] items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-white px-3.5 text-sm font-semibold text-blue-800 shadow-xs transition hover:bg-blue-50 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={parsing || !value.trim() || isAlreadyStructuredUnchanged}
+              title={
+                isAlreadyStructuredUnchanged
+                  ? 'Notes are already structured. Edit or dictate more notes to re-run.'
+                  : 'Format notes into the strict Service Report template'
+              }
+              className={cn(
+                'inline-flex min-h-[50px] items-center justify-center gap-1.5 rounded-xl border px-4 text-sm font-semibold shadow-xs transition active:scale-[0.98] disabled:cursor-not-allowed',
+                isAlreadyStructuredUnchanged
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 opacity-90'
+                  : 'border-blue-200 bg-white text-blue-800 hover:bg-blue-50 disabled:opacity-50'
+              )}
             >
               {parsing ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
+              ) : isAlreadyStructuredUnchanged ? (
+                <Check className="h-4 w-4 text-emerald-700" />
               ) : (
                 <Sparkles className="h-4 w-4" />
               )}
-              <span>Structure</span>
+              <span>
+                {parsing
+                  ? 'Structuring...'
+                  : isAlreadyStructuredUnchanged
+                    ? 'Structured'
+                    : 'Structure'}
+              </span>
             </button>
           </div>
 
-          {/* Language Selector Pills */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {SPEECH_LANGUAGES.map((item) => (
-              <button
-                key={item.code}
-                type="button"
-                onClick={() => handleLangSelect(item.code)}
-                className={cn(
-                  'min-h-[38px] rounded-lg border px-2.5 text-xs font-semibold transition',
-                  dictation.lang === item.code
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                )}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+          {canRestoreRaw && (
+            <button
+              id="btn-restore-raw-notes"
+              type="button"
+              onClick={handleRestoreRawNotes}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+              title="Restore your original unformatted voice notes"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Restore Raw</span>
+            </button>
+          )}
         </div>
 
         {/* Live interim transcript indicator */}
@@ -310,7 +413,8 @@ export function VoiceMarkdownEditor({
           <div className="mt-3 rounded-lg border border-red-200 bg-white px-3 py-2 text-xs text-slate-700">
             <span className="font-semibold text-red-600">Listening: </span>
             <span>
-              {dictation.interimTranscript || 'Speak naturally in Cantonese or English...'}
+              {dictation.interimTranscript ||
+                'Speak naturally in Cantonese or English...'}
             </span>
           </div>
         )}
@@ -339,17 +443,24 @@ export function VoiceMarkdownEditor({
 
       {/* Parsed suggestions banner */}
       {lastParseResult && (
-        <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/80 p-3 text-xs text-emerald-950">
+        <div
+          className={cn(
+            'mt-3 rounded-xl border p-3 text-xs',
+            lastParseResult.provider === 'heuristic'
+              ? 'border-amber-200 bg-amber-50/80 text-amber-950'
+              : 'border-emerald-200 bg-emerald-50/80 text-emerald-950'
+          )}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <span className="font-semibold">
                 Notes structured via{' '}
                 {lastParseResult.provider === 'heuristic'
                   ? 'Local Parser'
-                  : lastParseResult.provider.toUpperCase()}
+                  : `${lastParseResult.provider.toUpperCase()}${lastParseResult.modelUsed ? ` (${lastParseResult.modelUsed})` : ''}`}
               </span>
               {lastParseResult.notice && (
-                <p className="mt-0.5 text-[11px] text-emerald-800">
+                <p className="mt-0.5 text-[11px] opacity-90">
                   {lastParseResult.notice}
                 </p>
               )}
@@ -400,7 +511,9 @@ export function VoiceMarkdownEditor({
             <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
-                onClick={() => insertMarkdownSnippet('### **', '**\n', 'Section Heading')}
+                onClick={() =>
+                  insertMarkdownSnippet('### **', '**\n', 'Section Heading')
+                }
                 className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-700 hover:bg-white hover:shadow-xs"
                 title="Insert section heading"
                 aria-label="Insert section heading"
@@ -428,7 +541,11 @@ export function VoiceMarkdownEditor({
               <button
                 type="button"
                 onClick={() =>
-                  insertMarkdownSnippet('* **Category/Hardware:** ', '', 'Action details')
+                  insertMarkdownSnippet(
+                    '* **Category/Hardware:** ',
+                    '',
+                    'Action details'
+                  )
                 }
                 className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-700 hover:bg-white hover:shadow-xs"
                 title="Action item"
@@ -442,10 +559,10 @@ export function VoiceMarkdownEditor({
               <button
                 id="btn-insert-demo-note"
                 type="button"
-                onClick={() => onChange(DEMO_CANTONESE_NOTE)}
+                onClick={() => handleManualTextChange(DEMO_CANTONESE_NOTE)}
                 className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-blue-300 hover:text-blue-700"
               >
-                Sample 廣東話 Note
+                Sample Note
               </button>
             )}
           </div>
@@ -455,8 +572,8 @@ export function VoiceMarkdownEditor({
             id="field-service-notes"
             rows={7}
             value={value}
-            onChange={(e) => onChange(e.target.value)}
-            placeholder="Tap 'Start Dictation' to speak in Cantonese (zh-HK) / English, or type technical findings, troubleshooting steps, and test verification here..."
+            onChange={(e) => handleManualTextChange(e.target.value)}
+            placeholder="Tap 'Start Dictation' to speak naturally (Cantonese / Chinese / English), or type your site findings, actions taken, and handover notes here..."
             className="w-full rounded-b-xl border border-slate-300 bg-white p-3.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
           />
         </div>

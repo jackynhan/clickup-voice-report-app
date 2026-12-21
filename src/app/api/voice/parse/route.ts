@@ -12,10 +12,18 @@ import type {
 } from '@/types';
 
 export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-flash-latest',
+];
 
 const SYSTEM_PROMPT = `You are a senior AV & ELV field service documentation specialist.
-Technicians dictate field service notes in Cantonese (zh-HK), English, or mixed Cantonese-English.
-Convert the raw transcript into a clean, client-ready structured JSON payload that strictly conforms to the company's Service Report Markdown template:
+Automatically detect the language of the technician's input notes—whether Cantonese (zh-HK), Traditional Chinese, Simplified Chinese, English, or mixed Cantonese/Chinese-English code-switching—without needing any language hint.
+Convert the notes into a clean, natural, client-ready professional English structured JSON payload that strictly conforms to the company's Service Report Markdown template:
 
 ## Service Report
 * **Date:** [YYYY-MM-DD]
@@ -78,11 +86,53 @@ Return STRICT JSON ONLY (no markdown code fences) matching this exact schema:
 }
 
 Strict Rules:
-1. Write polished, concise, client-ready English technical prose (translating Cantonese dictation accurately while preserving exact make/model numbers, room names, and addresses).
-2. equipmentSummary MUST be [] (empty array) for pure service, inspection, troubleshooting, or software/configuration-only visits where no hardware was newly installed, replaced, or decommissioned. When hardware IS involved, strictly format each entry as "Location/Subsystem - Make & Model (Qty: X)".
-3. Do NOT include a "Testing, Verification & Client Handover" entry inside actionsTaken — place that exclusively in the testingAndHandover string field.
-4. followUpItems MUST be [] (empty array) if the job is complete with no pending parts, open issues, monitoring, or return visits.
-5. Never invent model numbers, postal codes, or hardware not supported by the transcript or task context.`;
+1. Auto-detect input language (Cantonese, Traditional/Simplified Chinese, English, or mixed code-switching) and output polished, concise, natural professional English technical prose while preserving exact make/model numbers, room names, and site addresses verbatim.
+2. If the input already contains Markdown headings, bullets, or dividers from an earlier structuring pass, treat the underlying content cleanly and NEVER duplicate headings, stack sections, or nest bullets.
+3. equipmentSummary MUST be [] (empty array) for pure service, inspection, troubleshooting, or software/configuration-only visits where no hardware was newly installed, replaced, or decommissioned. When hardware IS involved, strictly format each entry as "Location/Subsystem - Make & Model (Qty: X)".
+4. Do NOT include a "Testing, Verification & Client Handover" entry inside actionsTaken — place that exclusively in the testingAndHandover string field.
+5. followUpItems MUST be [] (empty array) if the job is complete with no pending parts, open issues, monitoring, or return visits.
+6. Never invent model numbers, postal codes, or hardware not supported by the transcript or task context.`;
+
+/**
+ * Strips previously generated Service Report Markdown headings, horizontal rules,
+ * and bullet markers so re-parsing already-structured notes stays clean and idempotent.
+ */
+function stripExistingMarkdownScaffolding(raw: string): string {
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  const cleanedLines: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (/^-{3,}$/.test(trimmed)) continue;
+    if (
+      /^#{1,4}\s*\*?\*?(?:service report|equipment summary|key findings(?:\s*&\s*troubleshooting)?|actions taken|follow-?up action items?|attachments reference)\*?\*?/i.test(
+        trimmed
+      )
+    ) {
+      continue;
+    }
+    if (
+      /^\*\s+\*\*(?:Date|Time|Prepared By|Client\s*\/\s*Project|Location):\*\*/i.test(
+        trimmed
+      )
+    ) {
+      continue;
+    }
+
+    const withoutBullet = trimmed
+      .replace(/^(?:[-*+]|(?:\d+\.))\s+/, '')
+      .replace(/^\*\*Testing,\s*Verification\s*&\s*Client\s*Handover:\*\*\s*/i, 'Testing & handover: ')
+      .replace(/^\*\*([^*]{1,48}):\*\*\s*/, '$1: ')
+      .trim();
+
+    if (withoutBullet) {
+      cleanedLines.push(withoutBullet);
+    }
+  }
+
+  return cleanedLines.join('\n').trim() || raw.trim();
+}
 
 function parseDurationHeuristic(text: string): number | null {
   const lower = text.toLowerCase();
@@ -134,16 +184,32 @@ function parseDurationHeuristic(text: string): number | null {
 }
 
 function inferActionCategory(segment: string): string {
-  if (/(?:dsp|q-sys|biamp|audio|mic|shure|speaker|echo|aec|dante|收音咪|喇叭|回音)/i.test(segment)) {
+  if (
+    /(?:dsp|q-sys|biamp|audio|mic|shure|speaker|echo|aec|dante|收音咪|喇叭|回音)/i.test(
+      segment
+    )
+  ) {
     return 'Audio / DSP';
   }
-  if (/(?:hdmi|matrix|display|tv|projector|led|novastar|video|screen|黑畫面|投影機|畫面)/i.test(segment)) {
+  if (
+    /(?:hdmi|matrix|display|tv|projector|led|novastar|video|screen|黑畫面|投影機|畫面)/i.test(
+      segment
+    )
+  ) {
     return 'Video / Display';
   }
-  if (/(?:crestron|extron|touch\s*panel|control|firmware|code|program|設定|更新)/i.test(segment)) {
+  if (
+    /(?:crestron|extron|touch\s*panel|control|firmware|code|program|設定|更新)/i.test(
+      segment
+    )
+  ) {
     return 'Control / Configuration';
   }
-  if (/(?:cable|usb-c|cat6|wiring|terminat|rack|antenna|rf|線|走線|天線)/i.test(segment)) {
+  if (
+    /(?:cable|usb-c|cat6|wiring|terminat|rack|antenna|rf|線|走線|天線)/i.test(
+      segment
+    )
+  ) {
     return 'Cabling & Hardware';
   }
   return 'AV System Service';
@@ -153,8 +219,9 @@ function runLocalHeuristicParser(
   transcript: string,
   taskContext?: VoiceParseRequest['taskContext']
 ): VoiceParseResponse {
-  const cleaned = transcript.replace(/\s+/g, ' ').trim();
-  const segments = cleaned
+  const normalizedInput = stripExistingMarkdownScaffolding(transcript);
+  const cleaned = normalizedInput.replace(/\s+/g, ' ').trim();
+  const segments = normalizedInput
     .split(
       /(?:[。！？!?;\n]+|(?:\.\s+)|(?:，(?=\s*(?:另外|跟住|然後|需要|建議|之後|下次|同埋|已經))))/
     )
@@ -184,26 +251,43 @@ function runLocalHeuristicParser(
     taskContext?.projectName?.trim() ||
     'On-Site AV System';
 
+  const seenSegments = new Set<string>();
   for (const seg of segments) {
-    if (hardwareChangeRegex.test(seg)) {
-      equipmentSummary.push(`${locationPrefix} - ${seg} (Qty: 1)`);
+    const cleanSeg = seg
+      .replace(/^Testing\s*&\s*handover:\s*/i, '')
+      .trim();
+    if (!cleanSeg) continue;
+    const dedupeKey = cleanSeg.toLowerCase().replace(/[.。]+$/, '');
+    if (seenSegments.has(dedupeKey)) continue;
+    seenSegments.add(dedupeKey);
+
+    if (hardwareChangeRegex.test(cleanSeg)) {
+      equipmentSummary.push(`${locationPrefix} - ${cleanSeg} (Qty: 1)`);
     }
-    if (followUpRegex.test(seg)) {
-      followUpItems.push(seg);
+    if (followUpRegex.test(cleanSeg)) {
+      followUpItems.push(cleanSeg);
     }
-    if (quoteRegex.test(seg)) {
-      quoteSentences.push(seg);
+    if (quoteRegex.test(cleanSeg)) {
+      quoteSentences.push(cleanSeg);
     }
 
-    if (testingRegex.test(seg) && !followUpRegex.test(seg)) {
-      testingParts.push(seg);
-    } else if (findingRegex.test(seg)) {
-      keyFindings.push(seg);
-    } else if (!followUpRegex.test(seg)) {
-      actionsTaken.push({
-        category: inferActionCategory(seg),
-        detail: seg,
-      });
+    if (testingRegex.test(cleanSeg) && !followUpRegex.test(cleanSeg)) {
+      testingParts.push(cleanSeg);
+    } else if (findingRegex.test(cleanSeg)) {
+      keyFindings.push(cleanSeg);
+    } else if (!followUpRegex.test(cleanSeg)) {
+      const colonSplit = /^([^:]{2,36}):\s+(.+)$/.exec(cleanSeg);
+      if (colonSplit && colonSplit[1] && colonSplit[2]) {
+        actionsTaken.push({
+          category: colonSplit[1].trim(),
+          detail: colonSplit[2].trim(),
+        });
+      } else {
+        actionsTaken.push({
+          category: inferActionCategory(cleanSeg),
+          detail: cleanSeg,
+        });
+      }
     }
   }
 
@@ -280,7 +364,7 @@ function runLocalHeuristicParser(
     suggestedQuoteItems,
     suggestedDurationMinutes: parseDurationHeuristic(cleaned),
     notice:
-      'Structured into the strict Service Report template via local parser (set GEMINI_API_KEY or OPENAI_API_KEY for full Gemini/OpenAI translation & structuring).',
+      'Structured into the strict Service Report template via local parser (set GEMINI_API_KEY or OPENAI_API_KEY for full AI translation & structuring).',
   };
 }
 
@@ -295,7 +379,8 @@ function toStringArray(value: unknown): string[] {
 function sanitizeParsedPayload(
   raw: Record<string, unknown>,
   provider: 'gemini' | 'openai',
-  fallbackTranscript: string
+  fallbackTranscript: string,
+  modelUsed?: string
 ): VoiceParseResponse {
   const equipmentSummary = toStringArray(raw.equipmentSummary);
   const keyFindings = toStringArray(raw.keyFindings);
@@ -414,6 +499,7 @@ function sanitizeParsedPayload(
 
   return {
     provider,
+    modelUsed,
     formattedMarkdown,
     equipmentSummary,
     keyFindings,
@@ -435,42 +521,81 @@ function extractJsonObject(text: string): Record<string, unknown> {
   return JSON.parse(stripped) as Record<string, unknown>;
 }
 
+function getGeminiModelCandidates(): string[] {
+  const envModel = process.env.GEMINI_MODEL?.trim().replace(/^models\//i, '');
+  const list = [envModel || DEFAULT_GEMINI_MODEL, ...GEMINI_FALLBACK_MODELS];
+  const unique: string[] = [];
+  for (const m of list) {
+    if (m && !unique.includes(m)) unique.push(m);
+  }
+  return unique;
+}
+
 async function parseWithGemini(
   apiKey: string,
   userPrompt: string,
   transcript: string
 ): Promise<VoiceParseResponse> {
-  const model = process.env.GEMINI_MODEL?.trim() || 'gemini-2.0-flash';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const candidates = getGeminiModelCandidates();
+  let lastErrorMessage = 'Gemini API request failed';
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: 'application/json',
-      },
-    }),
-    signal: AbortSignal.timeout(15000),
-  });
+  for (const model of candidates) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  if (!response.ok) {
-    throw new Error(`Gemini API HTTP ${response.status}`);
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        generationConfig: {
+          temperature: 0.2,
+          responseMimeType: 'application/json',
+        },
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+
+    if (!response.ok) {
+      let googleMessage = '';
+      try {
+        const errPayload = (await response.json()) as {
+          error?: { message?: string; status?: string };
+        };
+        googleMessage = errPayload.error?.message || '';
+      } catch {
+        googleMessage = (await response.text().catch(() => '')).slice(0, 200);
+      }
+
+      // Log status + model + Google error message (never log GEMINI_API_KEY)
+      console.error(
+        `[Gemini] model=${model} HTTP ${response.status}${googleMessage ? `: ${googleMessage}` : ''}`
+      );
+      lastErrorMessage = `Gemini API HTTP ${response.status} (${model})${googleMessage ? `: ${googleMessage.slice(0, 140)}` : ''}`;
+
+      // If model was deprecated/not found (404), try the next fallback model
+      if (response.status === 404) {
+        continue;
+      }
+      throw new Error(lastErrorMessage);
+    }
+
+    const data = (await response.json()) as {
+      candidates?: Array<{
+        content?: { parts?: Array<{ text?: string }> };
+      }>;
+    };
+    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) {
+      lastErrorMessage = `Gemini (${model}) returned an empty response`;
+      throw new Error(lastErrorMessage);
+    }
+
+    const parsed = extractJsonObject(text);
+    return sanitizeParsedPayload(parsed, 'gemini', transcript, model);
   }
 
-  const data = (await response.json()) as {
-    candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
-    }>;
-  };
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error('Gemini returned empty response');
-
-  const parsed = extractJsonObject(text);
-  return sanitizeParsedPayload(parsed, 'gemini', transcript);
+  throw new Error(lastErrorMessage);
 }
 
 async function parseWithOpenAI(
@@ -495,10 +620,12 @@ async function parseWithOpenAI(
         { role: 'user', content: userPrompt },
       ],
     }),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(20000),
   });
 
   if (!response.ok) {
+    const errText = (await response.text().catch(() => '')).slice(0, 200);
+    console.error(`[OpenAI] model=${model} HTTP ${response.status}: ${errText}`);
     throw new Error(`OpenAI API HTTP ${response.status}`);
   }
 
@@ -509,7 +636,7 @@ async function parseWithOpenAI(
   if (!text) throw new Error('OpenAI returned empty response');
 
   const parsed = extractJsonObject(text);
-  return sanitizeParsedPayload(parsed, 'openai', transcript);
+  return sanitizeParsedPayload(parsed, 'openai', transcript, model);
 }
 
 export async function POST(request: NextRequest) {
@@ -523,13 +650,16 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const transcript = body.transcript?.trim();
-  if (!transcript) {
+  const rawTranscript = body.transcript?.trim();
+  if (!rawTranscript) {
     return NextResponse.json(
       { error: 'Transcript is required.' },
       { status: 400 }
     );
   }
+
+  // Strip any previously generated Markdown scaffolding so repeated structuring stays clean & idempotent
+  const cleanTranscript = stripExistingMarkdownScaffolding(rawTranscript);
 
   const ctx = body.taskContext;
   const contextLines = [
@@ -543,22 +673,25 @@ export async function POST(request: NextRequest) {
       : '',
     ctx?.siteLocation ? `Location: ${ctx.siteLocation}` : '',
     ctx?.serviceStatus ? `Current Service Status: ${ctx.serviceStatus}` : '',
-    `Speech Language: ${body.lang || 'zh-HK'}`,
   ]
     .filter(Boolean)
     .join('\n');
 
-  const userPrompt = `${contextLines}\n\nRaw Technician Voice Transcript:\n${transcript}`;
+  const userPrompt = `${contextLines}\n\nTechnician Notes (auto-detect language):\n${cleanTranscript}`;
 
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   const openaiKey = process.env.OPENAI_API_KEY?.trim();
 
   if (geminiKey) {
     try {
-      const result = await parseWithGemini(geminiKey, userPrompt, transcript);
+      const result = await parseWithGemini(
+        geminiKey,
+        userPrompt,
+        cleanTranscript
+      );
       return NextResponse.json(result, { status: 200 });
     } catch (error) {
-      const fallback = runLocalHeuristicParser(transcript, ctx);
+      const fallback = runLocalHeuristicParser(cleanTranscript, ctx);
       fallback.notice = `Gemini parse failed (${error instanceof Error ? error.message : 'unknown error'}); applied local heuristic fallback.`;
       return NextResponse.json(fallback, { status: 200 });
     }
@@ -566,15 +699,19 @@ export async function POST(request: NextRequest) {
 
   if (openaiKey) {
     try {
-      const result = await parseWithOpenAI(openaiKey, userPrompt, transcript);
+      const result = await parseWithOpenAI(
+        openaiKey,
+        userPrompt,
+        cleanTranscript
+      );
       return NextResponse.json(result, { status: 200 });
     } catch (error) {
-      const fallback = runLocalHeuristicParser(transcript, ctx);
+      const fallback = runLocalHeuristicParser(cleanTranscript, ctx);
       fallback.notice = `OpenAI parse failed (${error instanceof Error ? error.message : 'unknown error'}); applied local heuristic fallback.`;
       return NextResponse.json(fallback, { status: 200 });
     }
   }
 
-  const result = runLocalHeuristicParser(transcript, ctx);
+  const result = runLocalHeuristicParser(cleanTranscript, ctx);
   return NextResponse.json(result, { status: 200 });
 }
