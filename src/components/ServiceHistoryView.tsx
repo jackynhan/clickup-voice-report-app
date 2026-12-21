@@ -24,6 +24,7 @@ interface ServiceHistoryViewProps {
   reports: ServiceReport[];
   totalCount: number;
   clients: string[];
+  technicians: string[];
   filter: HistoryQueryFilter;
   loading: boolean;
   onFilterChange: (next: HistoryQueryFilter) => void;
@@ -56,6 +57,7 @@ export function ServiceHistoryView({
   reports,
   totalCount,
   clients,
+  technicians,
   filter,
   loading,
   onFilterChange,
@@ -69,6 +71,7 @@ export function ServiceHistoryView({
   const hasActiveFilter = Boolean(
     filter.searchQuery?.trim() ||
       (filter.clientName && filter.clientName !== 'all') ||
+      (filter.technicianName && filter.technicianName !== 'all') ||
       filter.dateFrom ||
       filter.dateTo
   );
@@ -85,7 +88,7 @@ export function ServiceHistoryView({
           </h2>
           <p className="text-sm text-slate-600">
             Stored locally on this device via IndexedDB ({totalCount} saved{' '}
-            {totalCount === 1 ? 'report' : 'reports'}). Reopen to edit or re-copy anytime.
+            {totalCount === 1 ? 'report' : 'reports'}). Filter by date, technician, or client anytime.
           </p>
         </div>
 
@@ -113,12 +116,36 @@ export function ServiceHistoryView({
             onChange={(e) =>
               onFilterChange({ ...filter, searchQuery: e.target.value })
             }
-            placeholder="Search notes, client, ClickUp ref, parts, follow-ups..."
+            placeholder="Search notes, client, technician, ClickUp ref, parts..."
             className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
           />
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <label
+              htmlFor="filter-history-technician"
+              className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+            >
+              Prepared By (Person)
+            </label>
+            <select
+              id="filter-history-technician"
+              value={filter.technicianName || 'all'}
+              onChange={(e) =>
+                onFilterChange({ ...filter, technicianName: e.target.value })
+              }
+              className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+            >
+              <option value="all">All Technicians</option>
+              {technicians.map((tech) => (
+                <option key={tech} value={tech}>
+                  {tech}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div>
             <label
               htmlFor="filter-history-client"

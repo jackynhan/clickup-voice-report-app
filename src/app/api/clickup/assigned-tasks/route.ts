@@ -5,7 +5,13 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
   const search = request.nextUrl.searchParams.get('search') ?? undefined;
-  const result = await fetchAssignedClickUpTasks(search);
+  const technicianKey =
+    request.nextUrl.searchParams.get('technician') ?? undefined;
+
+  const result = await fetchAssignedClickUpTasks({
+    technicianKey,
+    search,
+  });
 
   return NextResponse.json(result, {
     status: 200,

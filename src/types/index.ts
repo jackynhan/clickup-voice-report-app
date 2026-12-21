@@ -19,9 +19,19 @@ export interface ClickUpTask {
   isMock?: boolean;
 }
 
+export interface PublicTechnicianOption {
+  key: string;
+  name: string;
+  configured: boolean;
+}
+
 export interface ClickUpTasksResponse {
   tasks: ClickUpTask[];
-  source: 'clickup' | 'mock';
+  source: 'clickup' | 'mock' | 'unconfigured';
+  selectedTechnician: PublicTechnicianOption | null;
+  technicians: PublicTechnicianOption[];
+  defaultTechnicianKey: string;
+  configurationRequired?: boolean;
   fetchedAt: string;
   notice?: string;
 }
@@ -171,6 +181,7 @@ export interface VoiceParseResponse {
 export interface HistoryQueryFilter {
   searchQuery?: string;
   clientName?: string;
+  technicianName?: string;
   dateFrom?: string; // YYYY-MM-DD
   dateTo?: string; // YYYY-MM-DD
 }
@@ -181,5 +192,6 @@ export interface ReportHistoryRepository {
   listReports(filter?: HistoryQueryFilter): Promise<ServiceReport[]>;
   deleteReport(id: string): Promise<void>;
   listClients(): Promise<string[]>;
+  listTechnicians(): Promise<string[]>;
   exportAll(): Promise<ServiceReport[]>;
 }

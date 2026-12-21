@@ -10,22 +10,34 @@ import {
   ExternalLink,
   FolderKanban,
   Info,
+  Lock,
   MapPin,
   Plus,
   RefreshCw,
   Search,
+  Settings2,
   User,
+  Users,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
-import type { ClickUpTask, TaskPriority } from '@/types';
+import type {
+  ClickUpTask,
+  PublicTechnicianOption,
+  TaskPriority,
+} from '@/types';
 
 interface AssignedTasksPanelProps {
   tasks: ClickUpTask[];
-  source: 'clickup' | 'mock';
+  source: 'clickup' | 'mock' | 'unconfigured';
+  technicians: PublicTechnicianOption[];
+  selectedTechnicianKey: string;
+  selectedTechnician: PublicTechnicianOption | null;
+  configurationRequired: boolean;
   notice: string | null;
   loading: boolean;
   error: string | null;
   selectedTaskId: string | null;
+  onSelectTechnician: (techKey: string) => void;
   onRefresh: () => void;
   onSelectTask: (task: ClickUpTask) => void;
   onStartBlankReport: () => void;
@@ -54,7 +66,7 @@ function formatDueDate(iso: string | null): string {
   if (!iso) return 'No due date';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return 'No due date';
-  return date.toLocaleDateString('en-HK', {
+  return date.toLocaleDateString('en-CA', {
     month: 'short',
     day: 'numeric',
     weekday: 'short',
@@ -64,15 +76,25 @@ function formatDueDate(iso: string | null): string {
 export function AssignedTasksPanel({
   tasks,
   source,
+  technicians,
+  selectedTechnicianKey,
+  selectedTechnician,
+  configurationRequired,
   notice,
   loading,
   error,
   selectedTaskId,
+  onSelectTechnician,
   onRefresh,
   onSelectTask,
   onStartBlankReport,
 }: AssignedTasksPanelProps) {
   const [search, setSearch] = useState('');
+
+  const activeName =
+    selectedTechnician?.name ||
+    technicians.find((t) => t.key === selectedTechnicianKey)?.name ||
+    'Technician';
 
   const filteredTasks = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -96,12 +118,28 @@ export function AssignedTasksPanel({
     });
   }, [tasks, search]);
 
+  const sourceBadge =
+    source === 'clickup'
+      ? {
+          label: 'Read-Only Live',
+          className: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+        }
+      : source === 'unconfigured'
+        ? {
+            label: 'Mapping Required',
+            className: 'border-red-200 bg-red-50 text-red-700',
+          }
+        : {
+            label: 'Scoped Demo',
+            className: 'border-amber-200 bg-amber-50 text-amber-800',
+          };
+
   return (
     <section aria-labelledby="assigned-tasks-heading" className="space-y-4">
       {/* Header row */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2
               id="assigned-tasks-heading"
               className="text-lg font-bold tracking-tight text-slate-900"
@@ -111,16 +149,14 @@ export function AssignedTasksPanel({
             <span
               className={cn(
                 'inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium',
-                source === 'clickup'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : 'border-amber-200 bg-amber-50 text-amber-800'
+                sourceBadge.className
               )}
             >
-              {source === 'clickup' ? 'Read-Only Live' : 'Demo Tasks'}
+              {sourceBadge.label}
             </span>
           </div>
           <p className="mt-0.5 text-sm text-slate-600">
-            Select a task to pre-fill your field service report (read-only; no write-back to ClickUp).
+            Strictly scoped to one technician at a time (read-only; never shows unassigned or other technicians&apos; tasks).
           </p>
         </div>
 
@@ -148,10 +184,77 @@ export function AssignedTasksPanel({
         </div>
       </div>
 
-      {/* Mode / API notice */}
+      {/* Technician Selector Card */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Users className="h-4 w-4 text-blue-700" />
+            <span className="text-xs font-bold uppercase tracking-wide text-slate-700">
+              Active Technician
+            </span>
+          </div>
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
+            <Lock className="h-3 w-3 text-slate-400" />
+            Scoped to {activeName} · Auto-fills Prepared By
+          </span>
+        </div>
+
+        {technicians.length > 0 ? (
+          <div
+            role="radiogroup"
+            aria-label="Select technician"
+            className="mt-2.5 flex flex-wrap gap-2"
+          >
+            {technicians.map((tech) => {
+              const active = tech.key === selectedTechnicianKey;
+              return (
+                <button
+                  key={tech.key}
+                  id={`btn-tech-${tech.key}`}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => onSelectTechnician(tech.key)}
+                  className={cn(
+                    'inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-4 text-sm font-semibold transition active:scale-[0.98]',
+                    active
+                      ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
+                      : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-slate-300 hover:bg-white'
+                  )}
+                >
+                  <User
+                    className={cn(
+                      'h-4 w-4',
+                      active ? 'text-blue-100' : 'text-slate-400'
+                    )}
+                  />
+                  <span>{tech.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="mt-2 text-xs text-red-700">
+            No technicians found in server configuration.
+          </p>
+        )}
+      </div>
+
+      {/* Mode / Configuration / API notice */}
       {notice && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900">
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+        <div
+          className={cn(
+            'flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed',
+            configurationRequired || source === 'unconfigured'
+              ? 'border-red-200 bg-red-50/90 text-red-900'
+              : 'border-amber-200 bg-amber-50/90 text-amber-900'
+          )}
+        >
+          {configurationRequired || source === 'unconfigured' ? (
+            <Settings2 className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+          ) : (
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          )}
           <span>{notice}</span>
         </div>
       )}
@@ -171,7 +274,7 @@ export function AssignedTasksPanel({
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search task, client, site, assignee, or ID (e.g. AV-2041)..."
+          placeholder={`Search ${activeName}'s tasks by title, client, site, or ID...`}
           className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 shadow-xs transition focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
         />
       </div>
@@ -179,7 +282,7 @@ export function AssignedTasksPanel({
       {/* Task list */}
       {loading && tasks.length === 0 ? (
         <div className="space-y-3">
-          {[1, 2, 3].map((n) => (
+          {[1, 2].map((n) => (
             <div
               key={n}
               className="h-36 animate-pulse rounded-2xl border border-slate-200 bg-white p-4"
@@ -195,11 +298,19 @@ export function AssignedTasksPanel({
         </div>
       ) : filteredTasks.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center">
-          <p className="text-sm font-medium text-slate-700">
-            No matching tasks found.
+          <p className="text-sm font-semibold text-slate-800">
+            {configurationRequired || source === 'unconfigured'
+              ? `ClickUp mapping required for ${activeName}`
+              : search.trim()
+                ? `No matching tasks for "${search.trim()}"`
+                : `No open tasks assigned to ${activeName}`}
           </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Try another keyword or start a blank ad-hoc service report.
+          <p className="mt-1.5 text-xs text-slate-500">
+            {configurationRequired || source === 'unconfigured'
+              ? 'Workspace-wide and unassigned tasks are intentionally hidden. Configure CLICKUP_TECHNICIAN_MAP_JSON on the server, or start an Ad-Hoc Visit report.'
+              : search.trim()
+                ? 'Try clearing your search filter or start a blank ad-hoc service report.'
+                : 'Switch technician above or tap Ad-Hoc Visit to create a report manually.'}
           </p>
         </div>
       ) : (

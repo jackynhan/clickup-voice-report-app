@@ -8,6 +8,7 @@ export interface UseServiceHistoryReturn {
   reports: ServiceReport[];
   totalCount: number;
   clients: string[];
+  technicians: string[];
   filter: HistoryQueryFilter;
   setFilter: (next: HistoryQueryFilter) => void;
   resetFilter: () => void;
@@ -21,6 +22,7 @@ export interface UseServiceHistoryReturn {
 const EMPTY_FILTER: HistoryQueryFilter = {
   searchQuery: '',
   clientName: 'all',
+  technicianName: 'all',
   dateFrom: '',
   dateTo: '',
 };
@@ -29,6 +31,7 @@ export function useServiceHistory(): UseServiceHistoryReturn {
   const [reports, setReports] = useState<ServiceReport[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [clients, setClients] = useState<string[]>([]);
+  const [technicians, setTechnicians] = useState<string[]>([]);
   const [filter, setFilter] = useState<HistoryQueryFilter>(EMPTY_FILTER);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -37,14 +40,16 @@ export function useServiceHistory(): UseServiceHistoryReturn {
     setLoading(true);
     setError(null);
     try {
-      const [filtered, all, clientList] = await Promise.all([
+      const [filtered, all, clientList, techList] = await Promise.all([
         historyStorageService.listReports(activeFilter),
         historyStorageService.listReports(),
         historyStorageService.listClients(),
+        historyStorageService.listTechnicians(),
       ]);
       setReports(filtered);
       setTotalCount(all.length);
       setClients(clientList);
+      setTechnicians(techList);
     } catch (err) {
       setError(
         err instanceof Error
@@ -89,6 +94,7 @@ export function useServiceHistory(): UseServiceHistoryReturn {
     reports,
     totalCount,
     clients,
+    technicians,
     filter,
     setFilter,
     resetFilter,

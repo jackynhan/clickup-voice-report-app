@@ -58,12 +58,19 @@ function applyHistoryFilter(
 
   const query = filter.searchQuery?.trim().toLowerCase();
   const clientFilter = filter.clientName?.trim().toLowerCase();
+  const techFilter = filter.technicianName?.trim().toLowerCase();
   const dateFrom = filter.dateFrom?.trim();
   const dateTo = filter.dateTo?.trim();
 
   return sorted.filter((report) => {
     if (clientFilter && clientFilter !== 'all') {
       if (report.clientName.trim().toLowerCase() !== clientFilter) {
+        return false;
+      }
+    }
+
+    if (techFilter && techFilter !== 'all') {
+      if (report.technicianName.trim().toLowerCase() !== techFilter) {
         return false;
       }
     }
@@ -213,6 +220,16 @@ class IndexedDBReportRepository implements ReportHistoryRepository {
       if (name) clientSet.add(name);
     }
     return Array.from(clientSet).sort((a, b) => a.localeCompare(b));
+  }
+
+  async listTechnicians(): Promise<string[]> {
+    const reports = await this.listReports();
+    const techSet = new Set<string>();
+    for (const r of reports) {
+      const name = r.technicianName.trim();
+      if (name) techSet.add(name);
+    }
+    return Array.from(techSet).sort((a, b) => a.localeCompare(b));
   }
 
   async exportAll(): Promise<ServiceReport[]> {

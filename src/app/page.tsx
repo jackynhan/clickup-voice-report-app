@@ -10,6 +10,7 @@ import {
   Mic,
   Save,
   Sparkles,
+  User,
 } from 'lucide-react';
 import { AssignedTasksPanel } from '@/components/AssignedTasksPanel';
 import { FollowUpForm } from '@/components/FollowUpForm';
@@ -38,13 +39,15 @@ import type {
 
 type ActiveTab = 'tasks' | 'editor' | 'history';
 
-const DEFAULT_TECH = process.env.NEXT_PUBLIC_DEFAULT_TECHNICIAN || '';
 const DEFAULT_LANG = process.env.NEXT_PUBLIC_SPEECH_LANG || 'zh-HK';
+const TECH_PREF_STORAGE_KEY = 'clickup_voice_report_selected_tech_v1';
 
 export default function HomePage() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('tasks');
+  const [selectedTechnicianKey, setSelectedTechnicianKey] =
+    useState<string>('jacky');
   const [report, setReport] = useState<ServiceReport>(() =>
-    createEmptyReport(undefined, DEFAULT_TECH, DEFAULT_LANG)
+    createEmptyReport(undefined, 'Jacky', DEFAULT_LANG)
   );
   const [draftHydrated, setDraftHydrated] = useState(false);
   const [previewModalReport, setPreviewModalReport] =
@@ -52,8 +55,21 @@ export default function HomePage() {
   const [modalAutoSave, setModalAutoSave] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
 
-  const tasksState = useAssignedClickUpTasks();
+  const tasksState = useAssignedClickUpTasks(selectedTechnicianKey);
   const historyState = useServiceHistory();
+
+  const activeTechnicianName = useMemo(() => {
+    return (
+      tasksState.selectedTechnician?.name ||
+      tasksState.technicians.find((t) => t.key === selectedTechnicianKey)
+        ?.name ||
+      'Jacky'
+    );
+  }, [
+    tasksState.selectedTechnician,
+    tasksState.technicians,
+    selectedTechnicianKey,
+  ]);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -65,11 +81,25 @@ export default function HomePage() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Restore draft on mount so mobile browser reloads preserve in-progress notes
+  // Restore saved technician preference and active draft on mount
   useEffect(() => {
+    let preferredTechKey = 'jacky';
+    try {
+      const savedTech = window.localStorage.getItem(TECH_PREF_STORAGE_KEY);
+      if (savedTech && savedTech.trim()) {
+        preferredTechKey = savedTech.trim().toLowerCase();
+        setSelectedTechnicianKey(preferredTechKey);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+
     const existing = loadDraftFromSession();
     if (existing) {
-      setReport(existing);
+      setReport({
+        ...existing,
+        technicianName: existing.technicianName || 'Jacky',
+      });
     }
     setDraftHydrated(true);
   }, []);
@@ -79,6 +109,51 @@ export default function HomePage() {
     if (!draftHydrated) return;
     saveDraftToSession(report);
   }, [report, draftHydrated]);
+
+  // If the stored technician key is no longer in the server roster, fall back to server default
+  useEffect(() => {
+    if (tasksState.loading || tasksState.technicians.length === 0) return;
+    const exists = tasksState.technicians.some(
+      (t) => t.key === selectedTechnicianKey
+    );
+    if (!exists && tasksState.defaultTechnicianKey) {
+      setSelectedTechnicianKey(tasksState.defaultTechnicianKey);
+    }
+  }, [
+    tasksState.loading,
+    tasksState.technicians,
+    tasksState.defaultTechnicianKey,
+    selectedTechnicianKey,
+  ]);
+
+  const handleSelectTechnician = useCallback(
+    (nextKey: string) => {
+      const normalized = nextKey.trim().toLowerCase();
+      if (!normalized || normalized === selectedTechnicianKey) return;
+
+      setSelectedTechnicianKey(normalized);
+      try {
+        window.localStorage.setItem(TECH_PREF_STORAGE_KEY, normalized);
+      } catch {
+        // Ignore storage errors
+      }
+
+      const matched = tasksState.technicians.find((t) => t.key === normalized);
+      const nextDisplayName =
+        matched?.name ||
+        normalized.charAt(0).toUpperCase() + normalized.slice(1);
+
+      // Auto-fill Prepared By with the newly selected technician
+      setReport((prev) => ({
+        ...prev,
+        technicianName: nextDisplayName,
+        updatedAt: new Date().toISOString(),
+      }));
+
+      showToast(`Switched technician to ${nextDisplayName}`);
+    },
+    [selectedTechnicianKey, tasksState.technicians, showToast]
+  );
 
   const updateReport = useCallback((patch: Partial<ServiceReport>) => {
     setReport((prev) => ({
@@ -94,25 +169,26 @@ export default function HomePage() {
       return;
     }
 
+    // Always auto-fill Prepared By with the selected technician's name
     const fresh = createEmptyReport(
       task,
-      report.technicianName || DEFAULT_TECH,
+      activeTechnicianName,
       report.speechLang || DEFAULT_LANG
     );
     setReport(fresh);
     setActiveTab('editor');
-    showToast(`Loaded task: ${task.customId || task.name}`);
+    showToast(`Loaded task for ${activeTechnicianName}: ${task.customId || task.name}`);
   };
 
   const handleStartBlankReport = () => {
     const fresh = createEmptyReport(
       undefined,
-      report.technicianName || DEFAULT_TECH,
+      activeTechnicianName,
       report.speechLang || DEFAULT_LANG
     );
     setReport(fresh);
     setActiveTab('editor');
-    showToast('Started new ad-hoc service report');
+    showToast(`Started ad-hoc report for ${activeTechnicianName}`);
   };
 
   const handleApplyParsedSuggestions = (payload: {
@@ -124,7 +200,7 @@ export default function HomePage() {
       id: `fu-ai-${Date.now()}-${idx}`,
       title: f.title,
       completed: false,
-      assignee: f.assignee || report.technicianName || '',
+      assignee: f.assignee || report.technicianName || activeTechnicianName,
       dueDate: '',
       priority: f.priority || 'medium',
       notes: f.notes || '',
@@ -187,6 +263,14 @@ export default function HomePage() {
     [report.photos]
   );
 
+  // Merge roster names and historical report authors for History "Prepared By" filter
+  const historyTechnicianOptions = useMemo(() => {
+    const set = new Set<string>();
+    tasksState.technicians.forEach((t) => set.add(t.name));
+    historyState.technicians.forEach((name) => set.add(name));
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [tasksState.technicians, historyState.technicians]);
+
   const hasDraftContent = Boolean(
     report.taskTitle.trim() ||
       report.summaryNotesMarkdown.trim() ||
@@ -197,7 +281,7 @@ export default function HomePage() {
     <div className="min-h-screen bg-[#f5f6f8] pb-24 md:pb-12">
       {/* Top Sticky Header */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-16 max-w-4xl items-center justify-between gap-3 px-4">
+        <div className="mx-auto flex h-16 max-w-4xl items-center justify-between gap-2.5 px-4">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-700 text-white shadow-xs">
               <Mic className="h-5 w-5" />
@@ -207,7 +291,7 @@ export default function HomePage() {
                 ClickUp Voice Service Report
               </h1>
               <p className="truncate text-[11px] text-slate-500">
-                AV Field Reporting · zh-HK / EN · Read-Only ClickUp
+                AV Field Reporting · Scoped to {activeTechnicianName}
               </p>
             </div>
           </div>
@@ -275,19 +359,40 @@ export default function HomePage() {
             </button>
           </nav>
 
-          {/* Header Quick Action when on Editor */}
-          {activeTab === 'editor' && (
-            <button
-              id="btn-header-preview-copy"
-              type="button"
-              onClick={handleOpenEditorPreview}
-              className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-800 active:scale-[0.98]"
-            >
-              <ClipboardCheck className="h-4 w-4" />
-              <span className="hidden sm:inline">Preview & Copy</span>
-              <span className="sm:hidden">Copy</span>
-            </button>
-          )}
+          {/* Header Right Controls: Compact Technician Switcher + Editor Copy CTA */}
+          <div className="flex shrink-0 items-center gap-2">
+            {tasksState.technicians.length > 0 && (
+              <div className="relative flex items-center">
+                <User className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-blue-700" />
+                <select
+                  id="select-header-technician"
+                  aria-label="Switch active technician"
+                  value={selectedTechnicianKey}
+                  onChange={(e) => handleSelectTechnician(e.target.value)}
+                  className="min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 pl-7 pr-2.5 text-xs font-bold text-slate-800 transition hover:border-slate-300 focus:border-blue-600 focus:outline-none"
+                >
+                  {tasksState.technicians.map((tech) => (
+                    <option key={tech.key} value={tech.key}>
+                      {tech.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {activeTab === 'editor' && (
+              <button
+                id="btn-header-preview-copy"
+                type="button"
+                onClick={handleOpenEditorPreview}
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-800 active:scale-[0.98]"
+              >
+                <ClipboardCheck className="h-4 w-4" />
+                <span className="hidden sm:inline">Preview & Copy</span>
+                <span className="sm:hidden">Copy</span>
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
@@ -297,10 +402,15 @@ export default function HomePage() {
           <AssignedTasksPanel
             tasks={tasksState.tasks}
             source={tasksState.source}
+            technicians={tasksState.technicians}
+            selectedTechnicianKey={selectedTechnicianKey}
+            selectedTechnician={tasksState.selectedTechnician}
+            configurationRequired={tasksState.configurationRequired}
             notice={tasksState.notice}
             loading={tasksState.loading}
             error={tasksState.error}
             selectedTaskId={report.taskId}
+            onSelectTechnician={handleSelectTechnician}
             onRefresh={() => void tasksState.refresh()}
             onSelectTask={handleSelectTask}
             onStartBlankReport={handleStartBlankReport}
@@ -363,7 +473,7 @@ export default function HomePage() {
                     Finish & Copy Service Report
                   </p>
                   <p className="text-xs text-slate-500">
-                    Generates Markdown & Plain Text for ClickUp, Teams, or Email and saves locally to Service History.
+                    Generates strict Markdown & Plain Text for ClickUp, Teams, or Email and saves locally to Service History.
                   </p>
                 </div>
 
@@ -398,6 +508,7 @@ export default function HomePage() {
             reports={historyState.reports}
             totalCount={historyState.totalCount}
             clients={historyState.clients}
+            technicians={historyTechnicianOptions}
             filter={historyState.filter}
             loading={historyState.loading}
             onFilterChange={historyState.setFilter}
