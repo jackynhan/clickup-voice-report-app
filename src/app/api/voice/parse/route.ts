@@ -9,6 +9,7 @@ import type {
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
+export const maxDuration = 60;
 
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 const GEMINI_FALLBACK_MODELS = [
@@ -481,6 +482,36 @@ function getGeminiModelCandidates(): string[] {
   return unique;
 }
 
+async function callGeminiOnce(
+  apiKey: string,
+  model: string,
+  userPrompt: string,
+  disableThinking: boolean
+): Promise<Response> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.2,
+    maxOutputTokens: 2048,
+    responseMimeType: 'application/json',
+  };
+
+  if (disableThinking) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+      generationConfig,
+    }),
+    signal: AbortSignal.timeout(25000),
+  });
+}
+
 async function parseWithGemini(
   apiKey: string,
   userPrompt: string,
@@ -490,21 +521,18 @@ async function parseWithGemini(
   let lastErrorMessage = 'Gemini API request failed';
 
   for (const model of candidates) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const isThinkingCapable = /2\.5|flash-latest/i.test(model);
+    let response = await callGeminiOnce(
+      apiKey,
+      model,
+      userPrompt,
+      isThinkingCapable
+    );
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: 'application/json',
-        },
-      }),
-      signal: AbortSignal.timeout(20000),
-    });
+    // If a model does not accept thinkingConfig (HTTP 400), retry once without it
+    if (response.status === 400 && isThinkingCapable) {
+      response = await callGeminiOnce(apiKey, model, userPrompt, false);
+    }
 
     if (!response.ok) {
       let googleMessage = '';
