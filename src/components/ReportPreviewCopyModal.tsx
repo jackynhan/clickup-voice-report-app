@@ -1,0 +1,316 @@
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import {
+  Check,
+  Copy,
+  Download,
+  FileCode2,
+  FileText,
+  Save,
+  X,
+} from 'lucide-react';
+import { cn } from '@/lib/cn';
+import { formatServiceReport } from '@/services/reportFormatter';
+import type { ServiceReport } from '@/types';
+
+interface ReportPreviewCopyModalProps {
+  open: boolean;
+  report: ServiceReport | null;
+  autoSaveOnCopy?: boolean;
+  onClose: () => void;
+  onSaveReport?: (report: ServiceReport) => Promise<void>;
+}
+
+type PreviewTab = 'rendered' | 'markdown' | 'plaintext';
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === 'function'
+  ) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to legacy textarea copy
+    }
+  }
+
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export function ReportPreviewCopyModal({
+  open,
+  report,
+  autoSaveOnCopy = true,
+  onClose,
+  onSaveReport,
+}: ReportPreviewCopyModalProps) {
+  const [tab, setTab] = useState<PreviewTab>('rendered');
+  const [copiedType, setCopiedType] = useState<'markdown' | 'plaintext' | null>(
+    null
+  );
+  const [savedConfirmed, setSavedConfirmed] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const formatted = useMemo(() => {
+    if (!report) return null;
+    return formatServiceReport(report);
+  }, [report]);
+
+  useEffect(() => {
+    if (!open) {
+      setCopiedType(null);
+      setSavedConfirmed(false);
+    }
+  }, [open]);
+
+  if (!open || !report || !formatted) return null;
+
+  const triggerSave = async () => {
+    if (!onSaveReport) return;
+    setSaving(true);
+    try {
+      await onSaveReport(report);
+      setSavedConfirmed(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCopy = async (kind: 'markdown' | 'plaintext') => {
+    const payload =
+      kind === 'markdown' ? formatted.markdown : formatted.plainText;
+    const copied = await copyTextToClipboard(payload);
+    if (copied) {
+      setCopiedType(kind);
+      window.setTimeout(() => setCopiedType(null), 2600);
+    }
+    if (autoSaveOnCopy && onSaveReport) {
+      await triggerSave();
+    }
+  };
+
+  const handleDownload = () => {
+    const isPlain = tab === 'plaintext';
+    const content = isPlain ? formatted.plainText : formatted.markdown;
+    const ext = isPlain ? 'txt' : 'md';
+    const slug = (report.clientName || report.taskTitle || 'service-report')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '')
+      .slice(0, 40);
+    const filename = `${report.serviceDate || 'report'}-${slug || 'visit'}.${ext}`;
+
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-report-title"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 sm:items-center sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5 sm:px-5">
+          <div className="min-w-0">
+            <h2
+              id="modal-report-title"
+              className="truncate text-base font-bold text-slate-900"
+            >
+              Report Preview & One-Click Copy
+            </h2>
+            <p className="text-xs text-slate-500">
+              Ready to paste into ClickUp, Microsoft Teams, or Email. Copying auto-saves to Service History.
+            </p>
+          </div>
+
+          <button
+            id="btn-close-preview-modal"
+            type="button"
+            onClick={onClose}
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            aria-label="Close modal"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Format Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-4 py-2.5 sm:px-5">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1">
+            <button
+              id="tab-modal-rendered"
+              type="button"
+              onClick={() => setTab('rendered')}
+              className={cn(
+                'inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition',
+                tab === 'rendered'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Rendered
+            </button>
+            <button
+              id="tab-modal-markdown"
+              type="button"
+              onClick={() => setTab('markdown')}
+              className={cn(
+                'inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition',
+                tab === 'markdown'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              <FileCode2 className="h-3.5 w-3.5" />
+              Markdown
+            </button>
+            <button
+              id="tab-modal-plaintext"
+              type="button"
+              onClick={() => setTab('plaintext')}
+              className={cn(
+                'inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition',
+                tab === 'plaintext'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Plain Text
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {savedConfirmed && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                <Check className="h-3.5 w-3.5" />
+                Saved to History
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              title="Download report file"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-5">
+          {tab === 'rendered' ? (
+            <div className="report-markdown rounded-xl border border-slate-200 bg-white p-4">
+              <ReactMarkdown>{formatted.markdown}</ReactMarkdown>
+            </div>
+          ) : (
+            <pre className="font-mono-code whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-slate-950 p-4 text-xs leading-relaxed text-slate-100">
+              {tab === 'markdown' ? formatted.markdown : formatted.plainText}
+            </pre>
+          )}
+        </div>
+
+        {/* Sticky Action Footer */}
+        <div className="border-t border-slate-200 bg-slate-50 px-4 py-3 pb-safe sm:px-5">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <button
+              id="btn-copy-markdown"
+              type="button"
+              onClick={() => void handleCopy('markdown')}
+              className={cn(
+                'inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold text-white shadow-xs transition active:scale-[0.98]',
+                copiedType === 'markdown'
+                  ? 'bg-emerald-600'
+                  : 'bg-blue-700 hover:bg-blue-800'
+              )}
+            >
+              {copiedType === 'markdown' ? (
+                <>
+                  <Check className="h-4 w-4" />
+                  <span>Markdown Copied!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-4 w-4" />
+                  <span>Copy Markdown</span>
+                </>
+              )}
+            </button>
+
+            <button
+              id="btn-copy-plaintext"
+              type="button"
+              onClick={() => void handleCopy('plaintext')}
+              className={cn(
+                'inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border px-4 text-sm font-bold shadow-xs transition active:scale-[0.98]',
+                copiedType === 'plaintext'
+                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                  : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
+              )}
+            >
+              {copiedType === 'plaintext' ? (
+                <>
+                  <Check className="h-4 w-4" />
+                  <span>Plain Text Copied!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-4 w-4" />
+                  <span>Copy Plain Text</span>
+                </>
+              )}
+            </button>
+
+            {onSaveReport && (
+              <button
+                id="btn-save-history-modal"
+                type="button"
+                onClick={() => void triggerSave()}
+                disabled={saving}
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-900 px-4 text-sm font-bold text-white transition hover:bg-slate-800 active:scale-[0.98] disabled:opacity-60"
+              >
+                <Save className="h-4 w-4" />
+                <span>{savedConfirmed ? 'Saved in History' : 'Save Only'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
