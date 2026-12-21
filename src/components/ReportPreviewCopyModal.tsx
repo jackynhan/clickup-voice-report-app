@@ -74,20 +74,21 @@ function buildClickUpAttachmentFileName(
 ): string {
   const prefix =
     photo.category === 'floor_plan'
-      ? 'Floor-Plan'
+      ? 'floor-plan'
       : photo.category === 'system_schematic'
-        ? 'System-Schematic'
-        : 'OnSite-Photo';
+        ? 'system-schematic'
+        : 'onsite-photo';
 
-  const rawDetail = (photo.label || photo.caption || '').trim();
+  const rawDetail = (photo.caption || photo.label || '').trim();
   const slug = rawDetail
-    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '')
     .slice(0, 48);
 
   const ext = inferExtension(photo);
   return slug
-    ? `${prefix}-${indexInCategory + 1}_${slug}.${ext}`
+    ? `${prefix}-${indexInCategory + 1}-${slug}.${ext}`
     : `${prefix}-${indexInCategory + 1}.${ext}`;
 }
 
@@ -244,14 +245,20 @@ export function ReportPreviewCopyModal({
         categoryIndexes.get(photo.id) ?? i
       );
       setPostingPhaseLabel(
-        `Uploading attachments (${i + 1}/${targets.length})...`
+        `Uploading photo ${i + 1} of ${targets.length}...`
       );
 
       try {
         const blob = dataUrlToBlob(photo.dataUrl, photo.mimeType);
         const formData = new FormData();
         formData.append('taskId', taskId);
-        formData.append('fileName', uploadName);
+        formData.append('filename', uploadName);
+        if (photo.caption?.trim() || photo.label?.trim()) {
+          formData.append(
+            'caption',
+            (photo.caption || photo.label || '').trim()
+          );
+        }
         formData.append('file', blob, uploadName);
 
         const response = await fetch('/api/clickup/upload-attachment', {
@@ -579,8 +586,8 @@ export function ReportPreviewCopyModal({
               <Check className="h-4 w-4 shrink-0 text-emerald-600" />
               <span>
                 {lastUploadedCount > 0
-                  ? `Posted plain-text report and uploaded ${lastUploadedCount} ${lastUploadedCount === 1 ? 'attachment' : 'attachments'} to ClickUp Task Activity.`
-                  : 'Posted plain-text report to ClickUp Task Activity and recorded in Service History.'}
+                  ? `Posted report & ${lastUploadedCount} ${lastUploadedCount === 1 ? 'photo' : 'photos'} to ClickUp`
+                  : 'Posted report to ClickUp Task Activity'}
               </span>
             </div>
           )}
@@ -595,8 +602,8 @@ export function ReportPreviewCopyModal({
                 <span>
                   Report comment was posted, but {failedAttachments.length}{' '}
                   {failedAttachments.length === 1
-                    ? 'attachment failed'
-                    : 'attachments failed'}{' '}
+                    ? 'photo failed'
+                    : 'photos failed'}{' '}
                   to upload:
                 </span>
               </div>
@@ -660,16 +667,15 @@ export function ReportPreviewCopyModal({
                 {postingToClickUp ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>{postingPhaseLabel || 'Posting...'}</span>
+                    <span>{postingPhaseLabel || 'Posting report...'}</span>
                   </>
                 ) : isPosted ? (
                   <>
                     <Check className="h-4 w-4 text-emerald-600" />
                     <span>
-                      Posted
                       {uploadedIdSet.size > 0
-                        ? ` (${uploadedIdSet.size} ${uploadedIdSet.size === 1 ? 'Attachment' : 'Attachments'} Uploaded)`
-                        : ''}
+                        ? `Posted report & ${uploadedIdSet.size} ${uploadedIdSet.size === 1 ? 'photo' : 'photos'} to ClickUp`
+                        : 'Posted'}
                     </span>
                   </>
                 ) : (
@@ -678,7 +684,7 @@ export function ReportPreviewCopyModal({
                     <span>
                       Post to Task Activity
                       {pendingAttachments.length > 0
-                        ? ` (+${pendingAttachments.length} ${pendingAttachments.length === 1 ? 'File' : 'Files'})`
+                        ? ` (+${pendingAttachments.length} ${pendingAttachments.length === 1 ? 'Photo' : 'Photos'})`
                         : ''}
                     </span>
                   </>
@@ -705,8 +711,8 @@ export function ReportPreviewCopyModal({
                         <Upload className="h-4 w-4" />
                         <span>
                           {failedAttachments.length > 0
-                            ? `Retry Failed (${pendingAttachments.length})`
-                            : `Upload ${pendingAttachments.length} New ${pendingAttachments.length === 1 ? 'File' : 'Files'}`}
+                            ? 'Retry Failed Photos'
+                            : `Upload ${pendingAttachments.length} New ${pendingAttachments.length === 1 ? 'Photo' : 'Photos'}`}
                         </span>
                       </>
                     )}

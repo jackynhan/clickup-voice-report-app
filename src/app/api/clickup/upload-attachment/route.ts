@@ -18,21 +18,6 @@ function sanitizeFileName(raw: string): string {
 }
 
 export async function POST(request: NextRequest) {
-  const apiToken =
-    process.env.CLICKUP_API_TOKEN?.trim() ||
-    process.env.CLICKUP_API_KEY?.trim();
-
-  if (!apiToken) {
-    return NextResponse.json(
-      {
-        success: false,
-        error:
-          'CLICKUP_API_TOKEN is not configured on the server. Add it in Vercel Environment Variables to upload attachments to ClickUp.',
-      },
-      { status: 503 }
-    );
-  }
-
   let incomingForm: FormData;
   try {
     incomingForm = await request.formData();
@@ -75,13 +60,54 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const customFileName = incomingForm.get('fileName');
+  const apiToken =
+    process.env.CLICKUP_API_TOKEN?.trim() ||
+    process.env.CLICKUP_API_KEY?.trim();
+
+  if (!apiToken) {
+    return NextResponse.json(
+      {
+        success: false,
+        error:
+          'CLICKUP_API_TOKEN is not configured on the server. Add it in Vercel Environment Variables to upload attachments to ClickUp.',
+      },
+      { status: 503 }
+    );
+  }
+
+  const rawFilename =
+    incomingForm.get('filename') ?? incomingForm.get('fileName');
+  const rawCaption = incomingForm.get('caption');
+  const captionSlug =
+    typeof rawCaption === 'string' && rawCaption.trim()
+      ? rawCaption
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '')
+          .slice(0, 48)
+      : '';
+
+  const fallbackExt =
+    fileEntry.type === 'image/png'
+      ? 'png'
+      : fileEntry.type === 'image/webp'
+        ? 'webp'
+        : fileEntry.type === 'application/pdf'
+          ? 'pdf'
+          : 'jpg';
+
   const originalName =
-    typeof customFileName === 'string' && customFileName.trim()
-      ? customFileName.trim()
-      : 'name' in fileEntry && typeof fileEntry.name === 'string'
-        ? fileEntry.name
-        : 'service-attachment.jpg';
+    typeof rawFilename === 'string' && rawFilename.trim()
+      ? rawFilename.trim()
+      : 'name' in fileEntry &&
+          typeof fileEntry.name === 'string' &&
+          fileEntry.name.trim() &&
+          fileEntry.name !== 'blob'
+        ? fileEntry.name.trim()
+        : captionSlug
+          ? `${captionSlug}.${fallbackExt}`
+          : `service-attachment-${Date.now()}.${fallbackExt}`;
 
   const safeFileName = sanitizeFileName(originalName);
 
