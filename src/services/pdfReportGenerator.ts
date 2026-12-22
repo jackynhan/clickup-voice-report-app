@@ -42,7 +42,7 @@ async function rasterizeImageUrlToPng(
       const img = await loadImageElement(objectUrl);
       const naturalW = img.naturalWidth || img.width || 220;
       const naturalH = img.naturalHeight || img.height || 56;
-      const scale = 2;
+      const scale = naturalW >= 800 ? 1 : 2;
 
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(naturalW * scale));
@@ -196,7 +196,8 @@ export async function exportClientReadyServiceReportPdf(
     const ratio = Math.min(maxLogoW / logo.width, maxLogoH / logo.height);
     const drawW = logo.width * ratio;
     const drawH = logo.height * ratio;
-    doc.addImage(logo.dataUrl, logo.format, marginX, headerTopY, drawW, drawH);
+    const drawY = headerTopY + (maxLogoH - drawH) / 2;
+    doc.addImage(logo.dataUrl, logo.format, marginX, drawY, drawW, drawH);
 
     // If the logo is compact/square (e.g. an icon-only PNG), print company name next to it
     if (drawW / drawH < 2.2) {
