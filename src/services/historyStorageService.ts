@@ -1,3 +1,4 @@
+import { getClickUpTaskUrl } from '@/services/reportFormatter';
 import type {
   AttachmentCategory,
   HistoryQueryFilter,
@@ -86,6 +87,7 @@ function applyHistoryFilter(
     if (query) {
       const haystack = [
         report.taskTitle,
+        report.taskId,
         report.taskCustomId,
         report.clientName,
         report.projectName,
@@ -114,8 +116,10 @@ function applyHistoryFilter(
 class IndexedDBReportRepository implements ReportHistoryRepository {
   async saveReport(report: ServiceReport): Promise<ServiceReport> {
     const now = new Date().toISOString();
+    const resolvedTaskUrl = getClickUpTaskUrl(report) ?? undefined;
     const record: ServiceReport = {
       ...report,
+      ...(resolvedTaskUrl ? { taskUrl: resolvedTaskUrl } : {}),
       createdAt: report.createdAt || now,
       updatedAt: report.updatedAt || now,
     };

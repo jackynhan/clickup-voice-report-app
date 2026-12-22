@@ -136,6 +136,7 @@ export interface ServiceReport {
   id: string;
   taskId: string | null;
   taskCustomId?: string;
+  taskUrl?: string;
   taskTitle: string;
   projectName: string;
   listName: string;

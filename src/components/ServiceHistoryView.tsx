@@ -9,6 +9,7 @@ import {
   CheckSquare,
   Clock,
   Copy,
+  ExternalLink,
   FolderOpen,
   History,
   Map,
@@ -17,7 +18,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
-import { formatDuration } from '@/services/reportFormatter';
+import { formatDuration, getClickUpTaskUrl } from '@/services/reportFormatter';
 import type { HistoryQueryFilter, ServiceReport, ServiceStatus } from '@/types';
 
 interface ServiceHistoryViewProps {
@@ -244,6 +245,7 @@ export function ServiceHistoryView({
             ).length;
             const badge = STATUS_BADGE[report.serviceStatus];
             const isDeleting = confirmDeleteId === report.id;
+            const clickUpUrl = getClickUpTaskUrl(report);
 
             return (
               <article
@@ -359,6 +361,19 @@ export function ServiceHistoryView({
                       <FolderOpen className="h-3.5 w-3.5" />
                       Reopen in Editor
                     </button>
+
+                    {clickUpUrl && (
+                      <a
+                        href={clickUpUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 text-xs font-semibold text-indigo-800 transition hover:bg-indigo-100 active:scale-[0.98]"
+                        title="Open linked ClickUp task in a new tab"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Open in ClickUp
+                      </a>
+                    )}
                   </div>
 
                   {isDeleting ? (

@@ -105,6 +105,49 @@ export function calculateDurationMinutes(
   return diff >= 0 ? diff : diff + 24 * 60;
 }
 
+export interface ClickUpLinkableRecord {
+  taskId?: string | null;
+  clickupTaskId?: string | null;
+  taskUrl?: string | null;
+  clickupUrl?: string | null;
+}
+
+/**
+ * Resolves a valid ClickUp task URL for a saved report or task record.
+ * Prefers a stored https://app.clickup.com/... URL and falls back to
+ * https://app.clickup.com/t/{taskId} for real (non-mock/local) task IDs.
+ */
+export function getClickUpTaskUrl(
+  record: ClickUpLinkableRecord | null | undefined
+): string | null {
+  if (!record) return null;
+
+  const rawUrl = (record.taskUrl || record.clickupUrl || '').trim();
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (
+        parsed.protocol === 'https:' &&
+        parsed.hostname === 'app.clickup.com'
+      ) {
+        return parsed.toString();
+      }
+    } catch {
+      // Ignore malformed URL and fall through to taskId fallback
+    }
+  }
+
+  const rawTaskId = (record.taskId || record.clickupTaskId || '').trim();
+  if (!rawTaskId) return null;
+
+  // Exclude mock/local placeholder IDs
+  if (/^(mock|local|demo|adhoc|temp)-/i.test(rawTaskId)) {
+    return null;
+  }
+
+  return `https://app.clickup.com/t/${encodeURIComponent(rawTaskId)}`;
+}
+
 export function createEmptyReport(
   task?: ClickUpTask,
   defaultTechnician = '',
@@ -127,11 +170,15 @@ export function createEmptyReport(
       : `rpt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
   const isoNow = now.toISOString();
+  const resolvedTaskUrl = task?.isMock
+    ? undefined
+    : getClickUpTaskUrl({ taskId: task?.id, taskUrl: task?.url }) ?? undefined;
 
   return {
     id,
     taskId: task?.id ?? null,
     taskCustomId: task?.customId,
+    ...(resolvedTaskUrl ? { taskUrl: resolvedTaskUrl } : {}),
     taskTitle: task?.name ?? '',
     projectName: task?.project ?? '',
     listName: task?.listName ?? '',
