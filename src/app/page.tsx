@@ -58,6 +58,7 @@ const DEFAULT_PRIMARY_USER: UserProfile = {
   id: 'jacky',
   name: 'Jacky',
   clickupUserId: '89329348',
+  email: 'jacky@intersystemcontrols.com',
   serverConfigured: true,
 };
 
@@ -83,6 +84,12 @@ function readStoredUsers(): UserProfile[] | null {
       ) {
         clickupUserId = DEFAULT_PRIMARY_USER.clickupUserId;
       }
+      const rawEmail =
+        typeof obj.email === 'string' && obj.email.trim()
+          ? obj.email.trim().toLowerCase()
+          : id === 'jacky'
+            ? DEFAULT_PRIMARY_USER.email
+            : undefined;
       const clickupApiToken =
         typeof obj.clickupApiToken === 'string' && obj.clickupApiToken.trim()
           ? obj.clickupApiToken.trim()
@@ -92,6 +99,7 @@ function readStoredUsers(): UserProfile[] | null {
           id,
           name,
           clickupUserId,
+          ...(rawEmail ? { email: rawEmail } : {}),
           ...(clickupApiToken ? { clickupApiToken } : {}),
           serverConfigured: Boolean(obj.serverConfigured),
         });
@@ -239,12 +247,16 @@ export default function HomePage() {
         const prevMap = new Map(prev.map((u) => [u.id, u]));
         const seeded: UserProfile[] = tasksState.technicians.map((t) => {
           const prevUser = prevMap.get(t.key);
+          const seededEmail =
+            prevUser?.email ||
+            (t.key === 'jacky' ? DEFAULT_PRIMARY_USER.email : undefined);
           return {
             id: t.key,
             name: t.name,
             clickupUserId:
               prevUser?.clickupUserId ||
               (t.key === 'jacky' ? DEFAULT_PRIMARY_USER.clickupUserId : ''),
+            ...(seededEmail ? { email: seededEmail } : {}),
             ...(prevUser?.clickupApiToken
               ? { clickupApiToken: prevUser.clickupApiToken }
               : {}),
@@ -306,6 +318,7 @@ export default function HomePage() {
     (payload: {
       name: string;
       clickupUserId: string;
+      email?: string;
       clickupApiToken?: string;
     }) => {
       const slug = payload.name
@@ -317,11 +330,13 @@ export default function HomePage() {
         ? `${baseId}-${Date.now().toString(36).slice(-4)}`
         : baseId;
 
+      const cleanEmail = payload.email?.trim().toLowerCase() || undefined;
       const cleanToken = payload.clickupApiToken?.trim() || undefined;
       const newUser: UserProfile = {
         id: uniqueId,
         name: payload.name,
         clickupUserId: payload.clickupUserId,
+        ...(cleanEmail ? { email: cleanEmail } : {}),
         ...(cleanToken ? { clickupApiToken: cleanToken } : {}),
         serverConfigured: false,
       };
@@ -353,12 +368,14 @@ export default function HomePage() {
       payload: {
         name: string;
         clickupUserId: string;
+        email?: string;
         clickupApiToken?: string;
       }
     ) => {
       const existing = users.find((u) => u.id === userId);
       const prevClickUpId = existing?.clickupUserId ?? '';
       const prevToken = existing?.clickupApiToken ?? '';
+      const cleanEmail = payload.email?.trim().toLowerCase() || undefined;
       const cleanToken = payload.clickupApiToken?.trim() || undefined;
 
       const nextUsers = users.map((u) => {
@@ -369,6 +386,9 @@ export default function HomePage() {
           clickupUserId: payload.clickupUserId,
           serverConfigured: u.serverConfigured,
         };
+        if (cleanEmail) {
+          updatedUser.email = cleanEmail;
+        }
         if (cleanToken) {
           updatedUser.clickupApiToken = cleanToken;
         }
@@ -972,9 +992,11 @@ export default function HomePage() {
         open={Boolean(previewModalReport)}
         report={previewModalReport}
         clickupApiToken={activeUser.clickupApiToken}
+        senderEmail={activeUser.email}
         autoSaveOnCopy={modalAutoSave}
         onClose={() => setPreviewModalReport(null)}
         onSaveReport={handleSaveCurrentReport}
+        onEmailSent={(summary) => showToast(summary)}
         onPostedToClickUp={async (updatedReport, meta) => {
           const saved = await historyState.saveToHistory(updatedReport);
           setPreviewModalReport(saved);

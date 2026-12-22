@@ -33,6 +33,7 @@ export interface UserProfile {
   id: string;
   name: string;
   clickupUserId: string;
+  email?: string;
   clickupApiToken?: string;
   serverConfigured?: boolean;
 }

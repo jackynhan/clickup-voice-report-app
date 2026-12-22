@@ -14,11 +14,13 @@ import {
   X,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
+import { isValidEmailAddress, normalizeEmail } from '@/lib/emailUtils';
 import type { UserProfile } from '@/types';
 
 export interface UserProfileFormPayload {
   name: string;
   clickupUserId: string;
+  email?: string;
   clickupApiToken?: string;
 }
 
@@ -50,6 +52,7 @@ export function UserProfileDropdown({
   const [mode, setMode] = useState<DropdownMode>({ type: 'list' });
   const [draftName, setDraftName] = useState('');
   const [draftClickUpId, setDraftClickUpId] = useState('');
+  const [draftEmail, setDraftEmail] = useState('');
   const [draftApiToken, setDraftApiToken] = useState('');
   const [showApiToken, setShowApiToken] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -101,6 +104,7 @@ export function UserProfileDropdown({
   const openAddForm = () => {
     setDraftName('');
     setDraftClickUpId('');
+    setDraftEmail('');
     setDraftApiToken('');
     setShowApiToken(false);
     setValidationError(null);
@@ -110,6 +114,7 @@ export function UserProfileDropdown({
   const openEditForm = (user: UserProfile) => {
     setDraftName(user.name);
     setDraftClickUpId(user.clickupUserId);
+    setDraftEmail(user.email ?? '');
     setDraftApiToken(user.clickupApiToken ?? '');
     setShowApiToken(false);
     setValidationError(null);
@@ -127,6 +132,7 @@ export function UserProfileDropdown({
 
     const trimmedName = draftName.trim();
     const trimmedClickUpId = draftClickUpId.trim();
+    const trimmedEmail = draftEmail.trim();
     const trimmedApiToken = draftApiToken.trim();
 
     if (!trimmedName) {
@@ -144,6 +150,11 @@ export function UserProfileDropdown({
       return;
     }
 
+    if (trimmedEmail && !isValidEmailAddress(trimmedEmail)) {
+      setValidationError('Please enter a valid Sender Email address.');
+      return;
+    }
+
     if (trimmedApiToken && /\s/.test(trimmedApiToken)) {
       setValidationError('ClickUp API Token cannot contain spaces.');
       return;
@@ -152,6 +163,7 @@ export function UserProfileDropdown({
     const payload: UserProfileFormPayload = {
       name: trimmedName,
       clickupUserId: trimmedClickUpId,
+      email: trimmedEmail ? normalizeEmail(trimmedEmail) : undefined,
       clickupApiToken: trimmedApiToken || undefined,
     };
 
@@ -276,6 +288,29 @@ export function UserProfileDropdown({
                 />
                 <p className="mt-1 text-[11px] text-slate-500">
                   Exact ClickUp User ID used to pull assigned tasks.
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="input-dropdown-user-email"
+                  className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                >
+                  Sender Email
+                </label>
+                <input
+                  id="input-dropdown-user-email"
+                  type="email"
+                  value={draftEmail}
+                  onChange={(e) => {
+                    setDraftEmail(e.target.value);
+                    if (validationError) setValidationError(null);
+                  }}
+                  placeholder="jacky@intersystemcontrols.com"
+                  className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Optional — defaults to jacky@intersystemcontrols.com.
                 </p>
               </div>
 

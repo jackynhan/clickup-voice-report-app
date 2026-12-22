@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -8,6 +8,7 @@ import {
   FileDown,
   FileText,
   Loader2,
+  Mail,
   Paperclip,
   RefreshCw,
   Save,
@@ -15,6 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { EmailReportPanel } from '@/components/EmailReportPanel';
 import { cn } from '@/lib/cn';
 import { exportClientReadyServiceReportPdf } from '@/services/pdfReportGenerator';
 import { extractClientReadyReportData } from '@/services/reportFormatter';
@@ -28,9 +30,11 @@ interface ReportPreviewCopyModalProps {
   open: boolean;
   report: ServiceReport | null;
   clickupApiToken?: string;
+  senderEmail?: string;
   autoSaveOnCopy?: boolean;
   onClose: () => void;
   onSaveReport?: (report: ServiceReport) => Promise<void>;
+  onEmailSent?: (summaryMessage: string) => void;
   onPostedToClickUp?: (
     updatedReport: ServiceReport,
     meta: PostToClickUpResultMeta
@@ -131,15 +135,21 @@ export function ReportPreviewCopyModal({
   open,
   report,
   clickupApiToken,
+  senderEmail,
   autoSaveOnCopy = true,
   onClose,
   onSaveReport,
+  onEmailSent,
   onPostedToClickUp,
 }: ReportPreviewCopyModalProps) {
   const [includeAttachmentsIndex, setIncludeAttachmentsIndex] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
   const [savedConfirmed, setSavedConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const [showEmailPanel, setShowEmailPanel] = useState(false);
+  const [emailSentBadge, setEmailSentBadge] = useState<string | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportedPdfName, setExportedPdfName] = useState<string | null>(null);
@@ -171,6 +181,8 @@ export function ReportPreviewCopyModal({
     if (!open) {
       setCopiedReport(false);
       setSavedConfirmed(false);
+      setShowEmailPanel(false);
+      setEmailSentBadge(null);
       setExportingPdf(false);
       setExportedPdfName(null);
       setPdfExportError(null);
@@ -651,6 +663,12 @@ export function ReportPreviewCopyModal({
                 Posted to ClickUp Task Activity
               </span>
             )}
+            {emailSentBadge && (
+              <span className="inline-flex max-w-[260px] items-center gap-1 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-800">
+                <Check className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{emailSentBadge}</span>
+              </span>
+            )}
             {savedConfirmed && (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
                 <Check className="h-3.5 w-3.5" />
@@ -661,7 +679,22 @@ export function ReportPreviewCopyModal({
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-3">
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-3"
+        >
+          {showEmailPanel && (
+            <EmailReportPanel
+              report={report}
+              clientReport={clientReport}
+              defaultSenderEmail={senderEmail}
+              onEmailSent={(summary) => {
+                setEmailSentBadge(summary);
+                onEmailSent?.(summary);
+              }}
+            />
+          )}
+
           {justPostedBanner && (
             <div
               role="status"
@@ -978,11 +1011,11 @@ export function ReportPreviewCopyModal({
             ) : null}
           </div>
 
-          {/* Copy Report, Export PDF & Save Row */}
+          {/* Copy Report, Export PDF, Email to Admin & Save Row */}
           <div
             className={cn(
-              'grid grid-cols-1 gap-2',
-              onSaveReport ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+              'grid grid-cols-2 gap-2',
+              onSaveReport ? 'sm:grid-cols-4' : 'sm:grid-cols-3'
             )}
           >
             <button
@@ -990,7 +1023,7 @@ export function ReportPreviewCopyModal({
               type="button"
               onClick={() => void handleCopyReport()}
               className={cn(
-                'inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold text-white shadow-xs transition active:scale-[0.98]',
+                'inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-bold text-white shadow-xs transition active:scale-[0.98] sm:text-sm',
                 copiedReport
                   ? 'bg-emerald-600'
                   : 'bg-blue-700 hover:bg-blue-800'
@@ -998,12 +1031,12 @@ export function ReportPreviewCopyModal({
             >
               {copiedReport ? (
                 <>
-                  <Check className="h-4 w-4" />
-                  <span>Report Copied!</span>
+                  <Check className="h-4 w-4 shrink-0" />
+                  <span>Copied!</span>
                 </>
               ) : (
                 <>
-                  <Copy className="h-4 w-4" />
+                  <Copy className="h-4 w-4 shrink-0" />
                   <span>Copy Report</span>
                 </>
               )}
@@ -1015,7 +1048,7 @@ export function ReportPreviewCopyModal({
               onClick={() => void handleExportPdf()}
               disabled={exportingPdf}
               className={cn(
-                'inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl border px-4 text-sm font-bold shadow-xs transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60',
+                'inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold shadow-xs transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm',
                 exportedPdfName
                   ? 'border-emerald-600 bg-emerald-600 text-white'
                   : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
@@ -1023,20 +1056,51 @@ export function ReportPreviewCopyModal({
             >
               {exportingPdf ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Generating PDF...</span>
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                  <span>PDF...</span>
                 </>
               ) : exportedPdfName ? (
                 <>
-                  <Check className="h-4 w-4" />
-                  <span>PDF Exported!</span>
+                  <Check className="h-4 w-4 shrink-0" />
+                  <span>PDF Saved!</span>
                 </>
               ) : (
                 <>
-                  <FileDown className="h-4 w-4" />
+                  <FileDown className="h-4 w-4 shrink-0" />
                   <span>Export PDF</span>
                 </>
               )}
+            </button>
+
+            <button
+              id="btn-email-to-admin"
+              type="button"
+              onClick={() => {
+                setShowEmailPanel((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    requestAnimationFrame(() => {
+                      scrollContainerRef.current?.scrollTo({
+                        top: 0,
+                        behavior: 'smooth',
+                      });
+                    });
+                  }
+                  return next;
+                });
+              }}
+              aria-expanded={showEmailPanel}
+              className={cn(
+                'inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold shadow-xs transition active:scale-[0.98] sm:text-sm',
+                showEmailPanel
+                  ? 'border-blue-600 bg-blue-50 text-blue-800'
+                  : emailSentBadge
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
+              )}
+            >
+              <Mail className="h-4 w-4 shrink-0" />
+              <span>{showEmailPanel ? 'Hide Email' : 'Email Admin'}</span>
             </button>
 
             {onSaveReport && (
@@ -1045,10 +1109,10 @@ export function ReportPreviewCopyModal({
                 type="button"
                 onClick={() => void triggerSave()}
                 disabled={saving}
-                className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 transition hover:bg-slate-100 active:scale-[0.98] disabled:opacity-60"
+                className="inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 active:scale-[0.98] disabled:opacity-60 sm:text-sm"
               >
-                <Save className="h-4 w-4" />
-                <span>{savedConfirmed ? 'Saved in History' : 'Save Only'}</span>
+                <Save className="h-4 w-4 shrink-0" />
+                <span>{savedConfirmed ? 'Saved' : 'Save Only'}</span>
               </button>
             )}
           </div>

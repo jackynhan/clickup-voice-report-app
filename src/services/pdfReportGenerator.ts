@@ -137,13 +137,18 @@ function formatSectionHeadingTitle(rawUpper: string): string {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
+export interface GeneratedPdfReport {
+  blob: Blob;
+  filename: string;
+}
+
 /**
- * Generates and downloads a client-ready PDF service report branded for
- * Intersystem Controls Inc. Runs 100% client-side with zero server dependencies.
+ * Generates a client-ready PDF service report branded for Intersystem Controls Inc.
+ * Runs 100% client-side with zero server dependencies.
  */
-export async function exportClientReadyServiceReportPdf(
+export async function generateClientReadyServiceReportPdf(
   report: ServiceReport
-): Promise<string> {
+): Promise<GeneratedPdfReport> {
   const data = extractClientReadyReportData(report, {
     includeAttachmentsIndex: false,
   });
@@ -576,7 +581,26 @@ export async function exportClientReadyServiceReportPdf(
     );
   }
 
-  const fileName = buildPdfFileName(report);
-  doc.save(fileName);
-  return fileName;
+  const filename = buildPdfFileName(report);
+  const blob = doc.output('blob');
+  return { blob, filename };
+}
+
+/**
+ * Generates and downloads a client-ready PDF service report branded for
+ * Intersystem Controls Inc.
+ */
+export async function exportClientReadyServiceReportPdf(
+  report: ServiceReport
+): Promise<string> {
+  const { blob, filename } = await generateClientReadyServiceReportPdf(report);
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
+  return filename;
 }
