@@ -1,13 +1,11 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
 import {
   AlertCircle,
   Check,
   Copy,
-  Download,
-  FileCode2,
+  FileDown,
   FileText,
   Loader2,
   Paperclip,
@@ -18,7 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
-import { formatServiceReport } from '@/services/reportFormatter';
+import { exportClientReadyServiceReportPdf } from '@/services/pdfReportGenerator';
+import { extractClientReadyReportData } from '@/services/reportFormatter';
 import type { PhotoAttachment, ServiceReport } from '@/types';
 
 export interface PostToClickUpResultMeta {
@@ -37,8 +36,6 @@ interface ReportPreviewCopyModalProps {
     meta: PostToClickUpResultMeta
   ) => Promise<void> | void;
 }
-
-type PreviewTab = 'rendered' | 'markdown' | 'plaintext';
 
 interface FailedAttachmentUpload {
   id: string;
@@ -139,13 +136,14 @@ export function ReportPreviewCopyModal({
   onSaveReport,
   onPostedToClickUp,
 }: ReportPreviewCopyModalProps) {
-  const [tab, setTab] = useState<PreviewTab>('rendered');
   const [includeAttachmentsIndex, setIncludeAttachmentsIndex] = useState(false);
-  const [copiedType, setCopiedType] = useState<'markdown' | 'plaintext' | null>(
-    null
-  );
+  const [copiedReport, setCopiedReport] = useState(false);
   const [savedConfirmed, setSavedConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportedPdfName, setExportedPdfName] = useState<string | null>(null);
+  const [pdfExportError, setPdfExportError] = useState<string | null>(null);
 
   const [postingToClickUp, setPostingToClickUp] = useState(false);
   const [postingPhaseLabel, setPostingPhaseLabel] = useState<string>('');
@@ -164,15 +162,18 @@ export function ReportPreviewCopyModal({
     FailedAttachmentUpload[]
   >([]);
 
-  const formatted = useMemo(() => {
+  const clientReport = useMemo(() => {
     if (!report) return null;
-    return formatServiceReport(report, { includeAttachmentsIndex });
+    return extractClientReadyReportData(report, { includeAttachmentsIndex });
   }, [report, includeAttachmentsIndex]);
 
   useEffect(() => {
     if (!open) {
-      setCopiedType(null);
+      setCopiedReport(false);
       setSavedConfirmed(false);
+      setExportingPdf(false);
+      setExportedPdfName(null);
+      setPdfExportError(null);
       setPostingToClickUp(false);
       setPostingPhaseLabel('');
       setLocalPostedAt(null);
@@ -186,7 +187,7 @@ export function ReportPreviewCopyModal({
     }
   }, [open]);
 
-  if (!open || !report || !formatted) return null;
+  if (!open || !report || !clientReport) return null;
 
   const hasAttachments = report.photos.length > 0;
   const hasRealClickUpTask = Boolean(
@@ -229,16 +230,34 @@ export function ReportPreviewCopyModal({
     }
   };
 
-  const handleCopy = async (kind: 'markdown' | 'plaintext') => {
-    const payload =
-      kind === 'markdown' ? formatted.markdown : formatted.plainText;
-    const copied = await copyTextToClipboard(payload);
+  const handleCopyReport = async () => {
+    const copied = await copyTextToClipboard(clientReport.plainText);
     if (copied) {
-      setCopiedType(kind);
-      window.setTimeout(() => setCopiedType(null), 2600);
+      setCopiedReport(true);
+      window.setTimeout(() => setCopiedReport(false), 2600);
     }
     if (autoSaveOnCopy && onSaveReport) {
       await triggerSave();
+    }
+  };
+
+  const handleExportPdf = async () => {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    setPdfExportError(null);
+    setExportedPdfName(null);
+    try {
+      const filename = await exportClientReadyServiceReportPdf(report);
+      setExportedPdfName(filename);
+      window.setTimeout(() => setExportedPdfName(null), 4000);
+    } catch (err) {
+      setPdfExportError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to generate client-ready PDF.'
+      );
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -392,7 +411,7 @@ export function ReportPreviewCopyModal({
         headers: buildClickUpHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           taskId: report.taskId,
-          commentText: formatted.plainText,
+          commentText: clientReport.plainText,
           notifyAll: false,
         }),
       });
@@ -568,28 +587,6 @@ export function ReportPreviewCopyModal({
     }
   };
 
-  const handleDownload = () => {
-    const isPlain = tab === 'plaintext';
-    const content = isPlain ? formatted.plainText : formatted.markdown;
-    const ext = isPlain ? 'txt' : 'md';
-    const slug = (report.clientName || report.taskTitle || 'service-report')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)/g, '')
-      .slice(0, 40);
-    const filename = `${report.serviceDate || 'report'}-${slug || 'visit'}.${ext}`;
-
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
   return (
     <div
       role="dialog"
@@ -609,10 +606,10 @@ export function ReportPreviewCopyModal({
               id="modal-report-title"
               className="truncate text-base font-bold text-slate-900"
             >
-              Report Preview, Copy &amp; Post
+              Report Preview, Copy &amp; Export
             </h2>
             <p className="text-xs text-slate-500">
-              Copy Markdown or Plain Text, or post clean Plain Text + attachments directly to ClickUp.
+              Post clean text + attachments to ClickUp, copy the report, or export a client-ready PDF.
             </p>
           </div>
 
@@ -627,51 +624,11 @@ export function ReportPreviewCopyModal({
           </button>
         </div>
 
-        {/* Format Tabs */}
+        {/* Status & Options Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-4 py-2.5 sm:px-5">
-          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1">
-            <button
-              id="tab-modal-rendered"
-              type="button"
-              onClick={() => setTab('rendered')}
-              className={cn(
-                'inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition',
-                tab === 'rendered'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:text-slate-900'
-              )}
-            >
-              <FileText className="h-3.5 w-3.5" />
-              Rendered
-            </button>
-            <button
-              id="tab-modal-markdown"
-              type="button"
-              onClick={() => setTab('markdown')}
-              className={cn(
-                'inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition',
-                tab === 'markdown'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:text-slate-900'
-              )}
-            >
-              <FileCode2 className="h-3.5 w-3.5" />
-              Markdown
-            </button>
-            <button
-              id="tab-modal-plaintext"
-              type="button"
-              onClick={() => setTab('plaintext')}
-              className={cn(
-                'inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition',
-                tab === 'plaintext'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:text-slate-900'
-              )}
-            >
-              <FileText className="h-3.5 w-3.5" />
-              Plain Text
-            </button>
+          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+            <FileText className="h-3.5 w-3.5 text-blue-700" />
+            <span>Client-Ready Service Report</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -700,15 +657,6 @@ export function ReportPreviewCopyModal({
                 Saved to History
               </span>
             )}
-            <button
-              type="button"
-              onClick={handleDownload}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              title="Download report file"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Export</span>
-            </button>
           </div>
         </div>
 
@@ -728,6 +676,26 @@ export function ReportPreviewCopyModal({
                   ? ` & status updated to ${effectiveUpdatedStatus.toUpperCase()}`
                   : ''}
               </span>
+            </div>
+          )}
+
+          {exportedPdfName && (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs font-semibold text-blue-900"
+            >
+              <Check className="h-4 w-4 shrink-0 text-blue-700" />
+              <span className="truncate">Exported PDF: {exportedPdfName}</span>
+            </div>
+          )}
+
+          {pdfExportError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+              <span>{pdfExportError}</span>
             </div>
           )}
 
@@ -784,15 +752,73 @@ export function ReportPreviewCopyModal({
             </div>
           )}
 
-          {tab === 'rendered' ? (
-            <div className="report-markdown rounded-xl border border-slate-200 bg-white p-4">
-              <ReactMarkdown>{formatted.markdown}</ReactMarkdown>
+          {/* Clean Client-Ready Plain-Text Report Preview (zero raw Markdown symbols) */}
+          <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
+            <div className="border-b border-slate-200 pb-3">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
+                Intersystem Controls Inc.
+              </p>
+              <h3 className="text-base font-bold text-slate-900">
+                Service Report
+              </h3>
+              <dl className="mt-2.5 grid grid-cols-1 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-2">
+                <div className="flex gap-1.5">
+                  <dt className="font-semibold text-slate-500">Date:</dt>
+                  <dd className="text-slate-900">{clientReport.date}</dd>
+                </div>
+                <div className="flex gap-1.5">
+                  <dt className="font-semibold text-slate-500">Time:</dt>
+                  <dd className="text-slate-900">{clientReport.time12Hour}</dd>
+                </div>
+                <div className="flex gap-1.5">
+                  <dt className="font-semibold text-slate-500">Prepared By:</dt>
+                  <dd className="text-slate-900">{clientReport.preparedBy}</dd>
+                </div>
+                <div className="flex gap-1.5">
+                  <dt className="font-semibold text-slate-500">Status:</dt>
+                  <dd className="text-slate-900">{clientReport.statusLabel}</dd>
+                </div>
+                <div className="flex gap-1.5 sm:col-span-2">
+                  <dt className="shrink-0 font-semibold text-slate-500">
+                    Client / Project:
+                  </dt>
+                  <dd className="text-slate-900">
+                    {clientReport.clientProject}
+                  </dd>
+                </div>
+                <div className="flex gap-1.5 sm:col-span-2">
+                  <dt className="shrink-0 font-semibold text-slate-500">
+                    Location:
+                  </dt>
+                  <dd className="text-slate-900">{clientReport.location}</dd>
+                </div>
+              </dl>
             </div>
-          ) : (
-            <pre className="font-mono-code whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-slate-950 p-4 text-xs leading-relaxed text-slate-100">
-              {tab === 'markdown' ? formatted.markdown : formatted.plainText}
-            </pre>
-          )}
+
+            <div className="space-y-4">
+              {clientReport.sections.map((section) => (
+                <section key={section.title} className="space-y-1.5">
+                  <h4 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                    {section.title}
+                  </h4>
+                  <ul className="space-y-1.5 pl-4 list-disc text-sm leading-relaxed text-slate-800">
+                    {section.items.map((item, idx) => (
+                      <li key={`${section.title}-${idx}`}>{item}</li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
+            </div>
+
+            {hasAttachments && (
+              <div className="border-t border-slate-100 pt-3 text-xs text-slate-500">
+                <span className="font-semibold text-slate-700">
+                  Attached Media ({report.photos.length}):
+                </span>{' '}
+                Included automatically when exporting PDF or posting to ClickUp Task Activity.
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Sticky Action Footer */}
@@ -952,52 +978,63 @@ export function ReportPreviewCopyModal({
             ) : null}
           </div>
 
-          {/* Copy & Save Row */}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          {/* Copy Report, Export PDF & Save Row */}
+          <div
+            className={cn(
+              'grid grid-cols-1 gap-2',
+              onSaveReport ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+            )}
+          >
             <button
-              id="btn-copy-markdown"
+              id="btn-copy-report"
               type="button"
-              onClick={() => void handleCopy('markdown')}
+              onClick={() => void handleCopyReport()}
               className={cn(
                 'inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold text-white shadow-xs transition active:scale-[0.98]',
-                copiedType === 'markdown'
+                copiedReport
                   ? 'bg-emerald-600'
                   : 'bg-blue-700 hover:bg-blue-800'
               )}
             >
-              {copiedType === 'markdown' ? (
+              {copiedReport ? (
                 <>
                   <Check className="h-4 w-4" />
-                  <span>Markdown Copied!</span>
+                  <span>Report Copied!</span>
                 </>
               ) : (
                 <>
                   <Copy className="h-4 w-4" />
-                  <span>Copy Markdown</span>
+                  <span>Copy Report</span>
                 </>
               )}
             </button>
 
             <button
-              id="btn-copy-plaintext"
+              id="btn-export-pdf"
               type="button"
-              onClick={() => void handleCopy('plaintext')}
+              onClick={() => void handleExportPdf()}
+              disabled={exportingPdf}
               className={cn(
-                'inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl border px-4 text-sm font-bold shadow-xs transition active:scale-[0.98]',
-                copiedType === 'plaintext'
+                'inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl border px-4 text-sm font-bold shadow-xs transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60',
+                exportedPdfName
                   ? 'border-emerald-600 bg-emerald-600 text-white'
                   : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
               )}
             >
-              {copiedType === 'plaintext' ? (
+              {exportingPdf ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Generating PDF...</span>
+                </>
+              ) : exportedPdfName ? (
                 <>
                   <Check className="h-4 w-4" />
-                  <span>Plain Text Copied!</span>
+                  <span>PDF Exported!</span>
                 </>
               ) : (
                 <>
-                  <Copy className="h-4 w-4" />
-                  <span>Copy Plain Text</span>
+                  <FileDown className="h-4 w-4" />
+                  <span>Export PDF</span>
                 </>
               )}
             </button>

@@ -39,6 +39,7 @@ interface AssignedTasksPanelProps {
   error: string | null;
   selectedTaskId: string | null;
   postedTasksById?: Record<string, PostedTaskIndicator>;
+  sessionPostedTaskIds?: string[];
   onToggleIncludeClosed: (next: boolean) => void;
   onRefresh: () => void;
   onSelectTask: (task: ClickUpTask) => void;
@@ -74,6 +75,21 @@ const PRIORITY_STYLES: Record<TaskPriority, { label: string; className: string }
     className: 'bg-slate-50 text-slate-500 border-slate-200',
   },
 };
+
+export function normalizeTaskStatus(status: string | null | undefined): string {
+  return (status ?? '')
+    .toLowerCase()
+    .replace(/[_\-\s]+/g, ' ')
+    .replace(/[^a-z0-9 ]+/g, '')
+    .trim();
+}
+
+export function isCompletedOrBilledStatus(
+  status: string | null | undefined
+): boolean {
+  const norm = normalizeTaskStatus(status);
+  return norm === 'to bill' || norm === 'follow up required';
+}
 
 function parseTaskTimestamp(
   raw: string | number | null | undefined
@@ -120,7 +136,7 @@ function getStatusBadgeStyle(status: string): {
   label: string;
   className: string;
 } {
-  const norm = status.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const norm = normalizeTaskStatus(status);
   if (norm === 'to bill') {
     return {
       label: 'TO BILL',
@@ -178,6 +194,7 @@ export function AssignedTasksPanel({
   error,
   selectedTaskId,
   postedTasksById = {},
+  sessionPostedTaskIds = [],
   onToggleIncludeClosed,
   onRefresh,
   onSelectTask,
@@ -189,12 +206,43 @@ export function AssignedTasksPanel({
   const [selectedCategory, setSelectedCategory] =
     useState<string>(ALL_CATEGORY);
   const [sortOrder, setSortOrder] = useState<TaskSortOrder>('newest');
+  const [showCompletedOrBilled, setShowCompletedOrBilled] = useState(false);
 
-  // Build dynamic category chips for the active filter dimension
+  const sessionPostedSet = useMemo(
+    () => new Set(sessionPostedTaskIds),
+    [sessionPostedTaskIds]
+  );
+
+  // Exclude tasks already in TO BILL / FOLLOW UP REQUIRED or posted in this session unless toggled on
+  const { visibleQueueTasks, hiddenCompletedCount } = useMemo(() => {
+    let hiddenCount = 0;
+    const active: ClickUpTask[] = [];
+
+    for (const task of tasks) {
+      const isHiddenByDefault =
+        isCompletedOrBilledStatus(task.status) ||
+        sessionPostedSet.has(task.id);
+      if (isHiddenByDefault) {
+        hiddenCount += 1;
+        if (showCompletedOrBilled) {
+          active.push(task);
+        }
+      } else {
+        active.push(task);
+      }
+    }
+
+    return {
+      visibleQueueTasks: active,
+      hiddenCompletedCount: hiddenCount,
+    };
+  }, [tasks, sessionPostedSet, showCompletedOrBilled]);
+
+  // Build dynamic category chips for the active visible queue only
   const categoryChips = useMemo<CategoryChip[]>(() => {
     const counts = new Map<string, { label: string; count: number }>();
 
-    for (const task of tasks) {
+    for (const task of visibleQueueTasks) {
       const values = getTaskCategoriesForDimension(task, filterDimension);
       const uniquePerTask = new Set(values.map((v) => v.toLowerCase()));
       for (const rawVal of values) {
@@ -221,7 +269,7 @@ export function AssignedTasksPanel({
         count: meta.count,
       }))
       .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-  }, [tasks, filterDimension]);
+  }, [visibleQueueTasks, filterDimension]);
 
   // Reset selected category if it no longer exists after user switch or refresh
   useEffect(() => {
@@ -240,7 +288,7 @@ export function AssignedTasksPanel({
   const filteredTasks = useMemo(() => {
     const q = search.trim().toLowerCase();
 
-    const matched = tasks.filter((task) => {
+    const matched = visibleQueueTasks.filter((task) => {
       if (selectedCategory !== ALL_CATEGORY) {
         const taskCats = getTaskCategoriesForDimension(
           task,
@@ -297,7 +345,7 @@ export function AssignedTasksPanel({
       if (bTime === null) return -1;
       return sortOrder === 'newest' ? bTime - aTime : aTime - bTime;
     });
-  }, [tasks, search, filterDimension, selectedCategory, sortOrder]);
+  }, [visibleQueueTasks, search, filterDimension, selectedCategory, sortOrder]);
 
   const isFiltered =
     selectedCategory !== ALL_CATEGORY || search.trim().length > 0;
@@ -478,6 +526,24 @@ export function AssignedTasksPanel({
 
                 <label className="inline-flex min-h-[30px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100">
                   <input
+                    id="toggle-show-completed-billed"
+                    type="checkbox"
+                    checked={showCompletedOrBilled}
+                    onChange={(e) =>
+                      setShowCompletedOrBilled(e.target.checked)
+                    }
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                  />
+                  <span>
+                    Show Completed / Billed
+                    {hiddenCompletedCount > 0
+                      ? ` (${hiddenCompletedCount})`
+                      : ''}
+                  </span>
+                </label>
+
+                <label className="inline-flex min-h-[30px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100">
+                  <input
                     id="toggle-include-closed"
                     type="checkbox"
                     checked={includeClosed}
@@ -491,8 +557,11 @@ export function AssignedTasksPanel({
                   <strong className="text-slate-900">
                     {filteredTasks.length}
                   </strong>{' '}
-                  of <strong className="text-slate-900">{tasks.length}</strong>{' '}
-                  {tasks.length === 1 ? 'task' : 'tasks'}
+                  of{' '}
+                  <strong className="text-slate-900">
+                    {visibleQueueTasks.length}
+                  </strong>{' '}
+                  {visibleQueueTasks.length === 1 ? 'task' : 'tasks'}
                 </span>
                 {isFiltered && (
                   <button
@@ -530,7 +599,7 @@ export function AssignedTasksPanel({
                       : 'bg-slate-200/80 text-slate-700'
                   )}
                 >
-                  {tasks.length}
+                  {visibleQueueTasks.length}
                 </span>
               </button>
 
@@ -591,14 +660,18 @@ export function AssignedTasksPanel({
               ? `ClickUp User ID required for ${activeTechnicianName}`
               : isFiltered
                 ? 'No tasks match your current filter'
-                : `No open tasks assigned to ${activeTechnicianName}`}
+                : hiddenCompletedCount > 0 && !showCompletedOrBilled
+                  ? `All assigned tasks for ${activeTechnicianName} are completed or billed`
+                  : `No open tasks assigned to ${activeTechnicianName}`}
           </p>
           <p className="mt-1.5 text-xs text-slate-500">
             {configurationRequired || source === 'unconfigured'
               ? 'Workspace-wide and unassigned tasks are intentionally hidden. Open the top-right user menu to set your ClickUp User ID, or tap Ad-Hoc Visit.'
               : isFiltered
-                ? 'Clear the active category or search filter to view all assigned tasks.'
-                : 'Switch user in the top-right menu or tap Ad-Hoc Visit to create a report manually.'}
+                ? 'Clear the active category or search filter to view all active assigned tasks.'
+                : hiddenCompletedCount > 0 && !showCompletedOrBilled
+                  ? `${hiddenCompletedCount} ${hiddenCompletedCount === 1 ? 'task is' : 'tasks are'} hidden in TO BILL / FOLLOW UP REQUIRED. Toggle "Show Completed / Billed" above to inspect them.`
+                  : 'Switch user in the top-right menu or tap Ad-Hoc Visit to create a report manually.'}
           </p>
           {isFiltered && (
             <button

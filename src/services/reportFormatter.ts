@@ -797,3 +797,88 @@ export function formatServiceReport(
     generatedAt: new Date().toISOString(),
   };
 }
+
+export interface ClientReadyReportSection {
+  title: string;
+  items: string[];
+}
+
+export interface ClientReadyReportData {
+  date: string;
+  time12Hour: string;
+  preparedBy: string;
+  clientProject: string;
+  location: string;
+  statusLabel: string;
+  sections: ClientReadyReportSection[];
+  plainText: string;
+}
+
+const SERVICE_STATUS_LABELS: Record<ServiceReport['serviceStatus'], string> = {
+  completed: 'Completed',
+  follow_up_required: 'Follow-Up Required',
+  pending_parts: 'Pending Parts',
+  monitoring: 'Monitoring',
+};
+
+/**
+ * Extracts clean, client-ready metadata and structured sections with zero raw
+ * Markdown symbols and 12-hour formatted time for the preview modal and PDF export.
+ */
+export function extractClientReadyReportData(
+  report: ServiceReport,
+  options: FormatReportOptions = {}
+): ClientReadyReportData {
+  const formatted = formatServiceReport(report, options);
+
+  const start12 = report.startTime.trim()
+    ? to12HourTime(report.startTime)
+    : '';
+  const end12 = report.endTime.trim() ? to12HourTime(report.endTime) : '';
+  const time12Hour =
+    start12 && end12 ? `${start12} - ${end12}` : start12 || end12 || 'N/A';
+
+  const clientProjectParts = [
+    report.clientName.trim(),
+    report.taskTitle.trim() || report.projectName.trim(),
+  ].filter(Boolean);
+  const clientProject =
+    clientProjectParts.length > 0
+      ? sanitizePlainTextLine(clientProjectParts.join(' - '))
+      : 'N/A';
+
+  const sections: ClientReadyReportSection[] = [];
+  const rawBlocks = formatted.plainText.split(/\n{2,}/);
+
+  // Skip block 0 (SERVICE REPORT header metadata block)
+  for (let i = 1; i < rawBlocks.length; i += 1) {
+    const block = rawBlocks[i]?.trim();
+    if (!block) continue;
+    const lines = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const title = lines[0];
+    if (!title) continue;
+    const items = lines
+      .slice(1)
+      .map((l) => l.replace(/^-\s+/, '').trim())
+      .filter(Boolean);
+    if (items.length > 0) {
+      sections.push({ title, items });
+    }
+  }
+
+  return {
+    date: sanitizePlainTextLine(report.serviceDate.trim() || 'N/A'),
+    time12Hour: sanitizePlainTextLine(time12Hour),
+    preparedBy: sanitizePlainTextLine(
+      report.technicianName.trim() || 'Technician'
+    ),
+    clientProject,
+    location: sanitizePlainTextLine(report.siteLocation.trim() || 'N/A'),
+    statusLabel: SERVICE_STATUS_LABELS[report.serviceStatus] ?? 'Completed',
+    sections,
+    plainText: formatted.plainText,
+  };
+}

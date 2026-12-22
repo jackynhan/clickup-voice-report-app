@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   AssignedTasksPanel,
+  isCompletedOrBilledStatus,
   type PostedTaskIndicator,
 } from '@/components/AssignedTasksPanel';
 import { FollowUpForm } from '@/components/FollowUpForm';
@@ -145,6 +146,9 @@ export default function HomePage() {
   const [previewModalReport, setPreviewModalReport] =
     useState<ServiceReport | null>(null);
   const [modalAutoSave, setModalAutoSave] = useState(true);
+  const [sessionPostedTaskIds, setSessionPostedTaskIds] = useState<string[]>(
+    []
+  );
   const [toast, setToast] = useState<string | null>(null);
 
   const activeUser = useMemo(() => {
@@ -644,6 +648,14 @@ export default function HomePage() {
     return map;
   }, [historyState.reports]);
 
+  const activeVisibleTasksCount = useMemo(() => {
+    const sessionSet = new Set(sessionPostedTaskIds);
+    return tasksState.tasks.filter(
+      (task) =>
+        !isCompletedOrBilledStatus(task.status) && !sessionSet.has(task.id)
+    ).length;
+  }, [tasksState.tasks, sessionPostedTaskIds]);
+
   const hasDraftContent = Boolean(
     report.taskTitle.trim() ||
       report.rawTranscript?.trim() ||
@@ -689,7 +701,7 @@ export default function HomePage() {
               <ClipboardList className="h-4 w-4" />
               <span>Assigned Tasks</span>
               <span className="rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">
-                {tasksState.tasks.length}
+                {activeVisibleTasksCount}
               </span>
             </button>
 
@@ -775,6 +787,7 @@ export default function HomePage() {
             error={tasksState.error}
             selectedTaskId={report.taskId}
             postedTasksById={postedTasksById}
+            sessionPostedTaskIds={sessionPostedTaskIds}
             onToggleIncludeClosed={setIncludeClosedTasks}
             onRefresh={() => void tasksState.refresh()}
             onSelectTask={handleSelectTask}
@@ -840,10 +853,10 @@ export default function HomePage() {
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <p className="text-sm font-bold text-slate-900">
-                    Finish, Copy &amp; Post Service Report
+                    Finish, Copy &amp; Export Service Report
                   </p>
                   <p className="text-xs text-slate-500">
-                    Generates strict Markdown &amp; Plain Text for ClickUp Activity, Teams, or Email and saves locally to Service History.
+                    Generates a clean client-ready report &amp; PDF for ClickUp Activity, Teams, or Email and saves locally to Service History.
                   </p>
                 </div>
 
@@ -865,7 +878,7 @@ export default function HomePage() {
                     className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 text-sm font-bold text-white shadow-xs transition hover:bg-blue-800 active:scale-[0.98]"
                   >
                     <Sparkles className="h-4 w-4" />
-                    <span>Preview, Copy &amp; Post</span>
+                    <span>Preview, Copy &amp; Export</span>
                   </button>
                 </div>
               </div>
@@ -908,7 +921,7 @@ export default function HomePage() {
             <div className="relative">
               <ClipboardList className="h-5 w-5" />
               <span className="absolute -right-2.5 -top-1.5 rounded-full bg-slate-900 px-1.5 text-[9px] font-bold text-white">
-                {tasksState.tasks.length}
+                {activeVisibleTasksCount}
               </span>
             </div>
             <span>Tasks</span>
@@ -966,11 +979,17 @@ export default function HomePage() {
           const saved = await historyState.saveToHistory(updatedReport);
           setPreviewModalReport(saved);
 
-          if (saved.taskId && saved.clickUpStatusUpdatedTo) {
-            tasksState.applyLocalTaskStatus(
-              saved.taskId,
-              saved.clickUpStatusUpdatedTo
+          if (saved.taskId) {
+            const postedTaskId = saved.taskId;
+            setSessionPostedTaskIds((prev) =>
+              prev.includes(postedTaskId) ? prev : [...prev, postedTaskId]
             );
+            if (saved.clickUpStatusUpdatedTo) {
+              tasksState.applyLocalTaskStatus(
+                postedTaskId,
+                saved.clickUpStatusUpdatedTo
+              );
+            }
             void tasksState.refresh({ silent: true });
           }
 
