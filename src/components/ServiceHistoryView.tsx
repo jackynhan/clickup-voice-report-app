@@ -8,7 +8,6 @@ import {
   Camera,
   CheckSquare,
   Clock,
-  Copy,
   ExternalLink,
   FolderOpen,
   History,
@@ -31,7 +30,6 @@ interface ServiceHistoryViewProps {
   onFilterChange: (next: HistoryQueryFilter) => void;
   onResetFilter: () => void;
   onReopenReport: (report: ServiceReport) => void;
-  onPreviewCopyReport: (report: ServiceReport) => void;
   onDeleteReport: (id: string) => Promise<void>;
 }
 
@@ -64,7 +62,6 @@ export function ServiceHistoryView({
   onFilterChange,
   onResetFilter,
   onReopenReport,
-  onPreviewCopyReport,
   onDeleteReport,
 }: ServiceHistoryViewProps) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -346,17 +343,8 @@ export function ServiceHistoryView({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => onPreviewCopyReport(report)}
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 text-xs font-bold text-white transition hover:bg-blue-800 active:scale-[0.98]"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                      Re-Copy Report
-                    </button>
-
-                    <button
-                      type="button"
                       onClick={() => onReopenReport(report)}
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50 active:scale-[0.98]"
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 text-xs font-bold text-white transition hover:bg-blue-800 active:scale-[0.98]"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
                       Reopen in Editor

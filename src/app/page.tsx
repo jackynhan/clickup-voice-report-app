@@ -629,11 +629,6 @@ export default function HomePage() {
     setPreviewModalReport(report);
   };
 
-  const handleOpenHistoryPreview = (saved: ServiceReport) => {
-    setModalAutoSave(false);
-    setPreviewModalReport(saved);
-  };
-
   const technicalDiagrams = useMemo(
     () =>
       report.photos.filter(
@@ -917,7 +912,6 @@ export default function HomePage() {
             onFilterChange={historyState.setFilter}
             onResetFilter={historyState.resetFilter}
             onReopenReport={handleReopenFromHistory}
-            onPreviewCopyReport={handleOpenHistoryPreview}
             onDeleteReport={historyState.deleteFromHistory}
           />
         )}
