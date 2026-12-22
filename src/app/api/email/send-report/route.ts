@@ -256,14 +256,28 @@ async function sendViaSmtp(
   const secure =
     process.env.SMTP_SECURE === 'true' ||
     (process.env.SMTP_SECURE !== 'false' && port === 465);
-  const user = process.env.SMTP_USER?.trim();
-  const pass = process.env.SMTP_PASS;
+  const user = (process.env.SMTP_USER || process.env.SMTP_USERNAME || '').trim();
+  const pass = (process.env.SMTP_PASS || process.env.SMTP_PASSWORD || '').trim();
+
+  if (!user || !pass) {
+    const missing = [
+      !user ? 'SMTP_USER' : null,
+      !pass ? 'SMTP_PASS' : null,
+    ].filter(Boolean);
+    throw new Error(
+      `Missing ${missing.join(' and ')} in Vercel Production environment variables (SMTP_HOST is set to ${host}).`
+    );
+  }
 
   const transporter = nodemailer.createTransport({
     host,
     port,
     secure,
-    ...(user && pass ? { auth: { user, pass } } : {}),
+    requireTLS: !secure && port === 587,
+    auth: { user, pass },
+    tls: {
+      minVersion: 'TLSv1.2',
+    },
   });
 
   const configuredFrom = process.env.EMAIL_FROM?.trim();
