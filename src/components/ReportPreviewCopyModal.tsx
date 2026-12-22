@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  CloudOff,
   Copy,
   FileDown,
   FileText,
@@ -18,9 +19,20 @@ import {
 } from 'lucide-react';
 import { EmailReportPanel } from '@/components/EmailReportPanel';
 import { cn } from '@/lib/cn';
+import {
+  isLikelyNetworkError,
+  postClickUpCommentRequest,
+  updateClickUpStatusRequest,
+  uploadClickUpAttachmentsSequentially,
+  type FailedAttachmentUpload,
+} from '@/services/clickupSubmitService';
 import { exportClientReadyServiceReportPdf } from '@/services/pdfReportGenerator';
 import { extractClientReadyReportData } from '@/services/reportFormatter';
-import type { PhotoAttachment, ServiceReport } from '@/types';
+import type {
+  PhotoAttachment,
+  QueuedClickUpPost,
+  ServiceReport,
+} from '@/types';
 
 export interface PostToClickUpResultMeta {
   hasAttachmentFailures: boolean;
@@ -31,74 +43,17 @@ interface ReportPreviewCopyModalProps {
   report: ServiceReport | null;
   clickupApiToken?: string;
   senderEmail?: string;
+  activeUserId?: string;
+  isOnline?: boolean;
   autoSaveOnCopy?: boolean;
   onClose: () => void;
   onSaveReport?: (report: ServiceReport) => Promise<void>;
   onEmailSent?: (summaryMessage: string) => void;
+  onQueuedOffline?: (queuedItem: QueuedClickUpPost) => Promise<void> | void;
   onPostedToClickUp?: (
     updatedReport: ServiceReport,
     meta: PostToClickUpResultMeta
   ) => Promise<void> | void;
-}
-
-interface FailedAttachmentUpload {
-  id: string;
-  fileName: string;
-  error: string;
-}
-
-function dataUrlToBlob(dataUrl: string, fallbackMime: string): Blob {
-  const commaIdx = dataUrl.indexOf(',');
-  if (commaIdx === -1) {
-    throw new Error('Attachment data is malformed.');
-  }
-  const header = dataUrl.slice(0, commaIdx);
-  const base64 = dataUrl.slice(commaIdx + 1);
-  const mimeMatch = /^data:([^;]+);base64/i.exec(header);
-  const mimeType = mimeMatch?.[1] || fallbackMime || 'image/jpeg';
-
-  const binary = window.atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: mimeType });
-}
-
-function inferExtension(photo: PhotoAttachment): string {
-  const mime = (photo.mimeType || '').toLowerCase();
-  if (mime === 'image/jpeg' || mime === 'image/jpg') return 'jpg';
-  if (mime === 'image/png') return 'png';
-  if (mime === 'image/webp') return 'webp';
-  if (mime === 'image/gif') return 'gif';
-  if (mime === 'application/pdf') return 'pdf';
-
-  const nameMatch = /\.([a-zA-Z0-9]{2,5})$/.exec(photo.fileName || '');
-  return nameMatch?.[1]?.toLowerCase() || 'jpg';
-}
-
-function buildClickUpAttachmentFileName(
-  photo: PhotoAttachment,
-  indexInCategory: number
-): string {
-  const prefix =
-    photo.category === 'floor_plan'
-      ? 'floor-plan'
-      : photo.category === 'system_schematic'
-        ? 'system-schematic'
-        : 'onsite-photo';
-
-  const rawDetail = (photo.caption || photo.label || '').trim();
-  const slug = rawDetail
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '')
-    .slice(0, 48);
-
-  const ext = inferExtension(photo);
-  return slug
-    ? `${prefix}-${indexInCategory + 1}-${slug}.${ext}`
-    : `${prefix}-${indexInCategory + 1}.${ext}`;
 }
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -136,10 +91,13 @@ export function ReportPreviewCopyModal({
   report,
   clickupApiToken,
   senderEmail,
+  activeUserId = 'jacky',
+  isOnline = true,
   autoSaveOnCopy = true,
   onClose,
   onSaveReport,
   onEmailSent,
+  onQueuedOffline,
   onPostedToClickUp,
 }: ReportPreviewCopyModalProps) {
   const [includeAttachmentsIndex, setIncludeAttachmentsIndex] = useState(false);
@@ -167,6 +125,9 @@ export function ReportPreviewCopyModal({
     null
   );
   const [justPostedBanner, setJustPostedBanner] = useState(false);
+  const [queuedOfflineBanner, setQueuedOfflineBanner] = useState(false);
+  const [networkFailureOfferQueue, setNetworkFailureOfferQueue] =
+    useState(false);
   const [postError, setPostError] = useState<string | null>(null);
   const [failedAttachments, setFailedAttachments] = useState<
     FailedAttachmentUpload[]
@@ -194,6 +155,8 @@ export function ReportPreviewCopyModal({
       setLocalUpdatedStatus(null);
       setStatusUpdateError(null);
       setJustPostedBanner(false);
+      setQueuedOfflineBanner(false);
+      setNetworkFailureOfferQueue(false);
       setPostError(null);
       setFailedAttachments([]);
     }
@@ -273,17 +236,6 @@ export function ReportPreviewCopyModal({
     }
   };
 
-  const buildClickUpHeaders = (
-    extra?: Record<string, string>
-  ): Record<string, string> => {
-    const headers: Record<string, string> = { ...(extra ?? {}) };
-    const trimmedToken = clickupApiToken?.trim();
-    if (trimmedToken) {
-      headers['X-ClickUp-Token'] = trimmedToken;
-    }
-    return headers;
-  };
-
   const uploadAttachmentsToClickUp = async (
     taskId: string,
     targets: PhotoAttachment[]
@@ -291,73 +243,13 @@ export function ReportPreviewCopyModal({
     succeededIds: string[];
     failures: FailedAttachmentUpload[];
   }> => {
-    const succeededIds: string[] = [];
-    const failures: FailedAttachmentUpload[] = [];
-
-    // Compute per-category 0-based index across the full report.photos list
-    const categoryIndexes = new Map<string, number>();
-    const categoryCounts: Record<string, number> = {};
-    for (const p of report.photos) {
-      const idx = categoryCounts[p.category] ?? 0;
-      categoryIndexes.set(p.id, idx);
-      categoryCounts[p.category] = idx + 1;
-    }
-
-    for (let i = 0; i < targets.length; i += 1) {
-      const photo = targets[i];
-      if (!photo) continue;
-      const uploadName = buildClickUpAttachmentFileName(
-        photo,
-        categoryIndexes.get(photo.id) ?? i
-      );
-      setPostingPhaseLabel(
-        `Uploading photo ${i + 1} of ${targets.length}...`
-      );
-
-      try {
-        const blob = dataUrlToBlob(photo.dataUrl, photo.mimeType);
-        const formData = new FormData();
-        formData.append('taskId', taskId);
-        formData.append('filename', uploadName);
-        if (photo.caption?.trim() || photo.label?.trim()) {
-          formData.append(
-            'caption',
-            (photo.caption || photo.label || '').trim()
-          );
-        }
-        formData.append('file', blob, uploadName);
-
-        const response = await fetch('/api/clickup/upload-attachment', {
-          method: 'POST',
-          headers: buildClickUpHeaders(),
-          body: formData,
-        });
-
-        const data = (await response.json().catch(() => ({}))) as {
-          success?: boolean;
-          error?: string;
-        };
-
-        if (!response.ok || !data.success) {
-          throw new Error(
-            data.error || `Upload failed (HTTP ${response.status}).`
-          );
-        }
-
-        succeededIds.push(photo.id);
-      } catch (err) {
-        failures.push({
-          id: photo.id,
-          fileName: uploadName,
-          error:
-            err instanceof Error
-              ? err.message
-              : 'Attachment upload failed.',
-        });
-      }
-    }
-
-    return { succeededIds, failures };
+    return uploadClickUpAttachmentsSequentially({
+      taskId,
+      allPhotos: report.photos,
+      targets,
+      clickupApiToken,
+      onProgress: (label) => setPostingPhaseLabel(label),
+    });
   };
 
   const updateClickUpTaskStatus = async (
@@ -365,40 +257,62 @@ export function ReportPreviewCopyModal({
     status: 'TO BILL' | 'FOLLOW UP REQUIRED'
   ): Promise<{ ok: boolean; appliedStatus?: string; error?: string }> => {
     setPostingPhaseLabel(`Updating status to ${status}...`);
+    return updateClickUpStatusRequest({
+      taskId,
+      status,
+      clickupApiToken,
+    });
+  };
+
+  const handleQueueOffline = async () => {
+    if (!hasRealClickUpTask || !report.taskId || !onQueuedOffline) return;
+
+    setPostingToClickUp(true);
+    setPostingPhaseLabel('Saving to offline queue...');
+    setPostError(null);
+    setNetworkFailureOfferQueue(false);
+
     try {
-      const response = await fetch('/api/clickup/update-status', {
-        method: 'POST',
-        headers: buildClickUpHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ taskId, status }),
-      });
+      const queuedAt = new Date().toISOString();
+      const queueId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `q-${crypto.randomUUID()}`
+          : `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-      const data = (await response.json().catch(() => ({}))) as {
-        success?: boolean;
-        status?: string;
-        error?: string;
+      const queuedItem: QueuedClickUpPost = {
+        id: queueId,
+        reportId: report.id,
+        taskId: report.taskId,
+        taskTitle: report.taskTitle || report.clientName || 'Service Report',
+        clientName: report.clientName || '',
+        commentText: clientReport.plainText,
+        targetStatus: targetClickUpStatus,
+        attachments: report.photos,
+        uploadedAttachmentIds: Array.from(uploadedIdSet),
+        commentPosted: false,
+        statusUpdated: false,
+        userProfileId: activeUserId,
+        queuedAt,
+        attempts: 0,
+        status: 'queued',
+        reportSnapshot: {
+          ...report,
+          updatedAt: queuedAt,
+        },
       };
 
-      if (!response.ok || !data.success) {
-        return {
-          ok: false,
-          error:
-            data.error ||
-            `Failed to update ClickUp task status (HTTP ${response.status}).`,
-        };
-      }
-
-      return {
-        ok: true,
-        appliedStatus: data.status || status,
-      };
+      await onQueuedOffline(queuedItem);
+      setQueuedOfflineBanner(true);
+      setSavedConfirmed(true);
     } catch (err) {
-      return {
-        ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Failed to update ClickUp task status.',
-      };
+      setPostError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to save report to the offline queue.'
+      );
+    } finally {
+      setPostingToClickUp(false);
+      setPostingPhaseLabel('');
     }
   };
 
@@ -410,36 +324,28 @@ export function ReportPreviewCopyModal({
       return;
     }
 
+    // If offline, queue immediately instead of attempting a doomed network request
+    const currentlyOffline =
+      !isOnline || (typeof navigator !== 'undefined' && !navigator.onLine);
+    if (currentlyOffline && onQueuedOffline) {
+      await handleQueueOffline();
+      return;
+    }
+
     setPostingToClickUp(true);
     setPostingPhaseLabel('Posting report...');
     setPostError(null);
+    setNetworkFailureOfferQueue(false);
     setStatusUpdateError(null);
     setFailedAttachments([]);
 
     try {
       // 1. Always send clean plain text with zero raw Markdown syntax to ClickUp
-      const response = await fetch('/api/clickup/post-comment', {
-        method: 'POST',
-        headers: buildClickUpHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          taskId: report.taskId,
-          commentText: clientReport.plainText,
-          notifyAll: false,
-        }),
+      await postClickUpCommentRequest({
+        taskId: report.taskId,
+        commentText: clientReport.plainText,
+        clickupApiToken,
       });
-
-      const data = (await response.json().catch(() => ({}))) as {
-        success?: boolean;
-        commentId?: string;
-        date?: number | string;
-        error?: string;
-      };
-
-      if (!response.ok || !data.success) {
-        throw new Error(
-          data.error || `Failed to post comment (HTTP ${response.status}).`
-        );
-      }
 
       const postedIso = new Date().toISOString();
       const existingUploaded = Array.from(uploadedIdSet);
@@ -500,11 +406,19 @@ export function ReportPreviewCopyModal({
         await triggerSave(updatedReport);
       }
     } catch (err) {
-      setPostError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to post report to ClickUp Task Activity.'
-      );
+      const isNetErr = isLikelyNetworkError(err);
+      if (isNetErr && onQueuedOffline) {
+        setNetworkFailureOfferQueue(true);
+        setPostError(
+          'Network connection lost while posting to ClickUp. Save this report to the Offline Queue so it syncs automatically once signal returns.'
+        );
+      } else {
+        setPostError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to post report to ClickUp Task Activity.'
+        );
+      }
     } finally {
       setPostingToClickUp(false);
       setPostingPhaseLabel('');
@@ -775,13 +689,48 @@ export function ReportPreviewCopyModal({
             </div>
           )}
 
+          {queuedOfflineBanner && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900"
+            >
+              <CloudOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <span>
+                Queued (Offline) — saved locally with{' '}
+                {report.photos.length > 0
+                  ? `${report.photos.length} compressed ${report.photos.length === 1 ? 'photo' : 'photos'}`
+                  : 'plain-text report'}{' '}
+                and target status <strong>{targetClickUpStatus}</strong>. Will sync automatically once back online.
+              </span>
+            </div>
+          )}
+
           {postError && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800"
+              className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800 space-y-2"
             >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
-              <span>{postError}</span>
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                <span>{postError}</span>
+              </div>
+              {networkFailureOfferQueue &&
+                hasRealClickUpTask &&
+                onQueuedOffline &&
+                !queuedOfflineBanner && (
+                  <div className="pl-6">
+                    <button
+                      id="btn-offer-queue-offline"
+                      type="button"
+                      onClick={() => void handleQueueOffline()}
+                      disabled={postingToClickUp}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-amber-600 px-3 text-xs font-bold text-white shadow-xs transition hover:bg-amber-700 disabled:opacity-60"
+                    >
+                      <CloudOff className="h-3.5 w-3.5" />
+                      <span>Save to Offline Queue</span>
+                    </button>
+                  </div>
+                )}
             </div>
           )}
 
@@ -863,21 +812,34 @@ export function ReportPreviewCopyModal({
                 id="btn-post-to-clickup"
                 type="button"
                 onClick={() => void handlePostToClickUp(false)}
-                disabled={!hasRealClickUpTask || postingToClickUp || isPosted}
+                disabled={
+                  !hasRealClickUpTask ||
+                  postingToClickUp ||
+                  isPosted ||
+                  queuedOfflineBanner
+                }
                 title={
                   hasRealClickUpTask
                     ? isPosted
                       ? 'Already posted to ClickUp Task Activity'
-                      : `Post clean plain-text report, upload attachments, and update task status to ${targetClickUpStatus}`
+                      : queuedOfflineBanner
+                        ? 'Queued for automatic ClickUp sync once back online'
+                        : !isOnline
+                          ? `Offline — queue report and status (${targetClickUpStatus}) for automatic sync`
+                          : `Post clean plain-text report, upload attachments, and update task status to ${targetClickUpStatus}`
                     : 'Link a ClickUp task to post directly.'
                 }
                 className={cn(
                   'inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold shadow-xs transition active:scale-[0.98] disabled:cursor-not-allowed',
                   isPosted
                     ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
-                    : hasRealClickUpTask
-                      ? 'bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-60'
-                      : 'border border-slate-200 bg-slate-100 text-slate-400'
+                    : queuedOfflineBanner
+                      ? 'border border-amber-200 bg-amber-50 text-amber-900'
+                      : hasRealClickUpTask
+                        ? !isOnline
+                          ? 'bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-60'
+                          : 'bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-60'
+                        : 'border border-slate-200 bg-slate-100 text-slate-400'
                 )}
               >
                 {postingToClickUp ? (
@@ -894,6 +856,21 @@ export function ReportPreviewCopyModal({
                         : 'Posted'}
                       {effectiveUpdatedStatus
                         ? ` (${effectiveUpdatedStatus.toUpperCase()})`
+                        : ''}
+                    </span>
+                  </>
+                ) : queuedOfflineBanner ? (
+                  <>
+                    <CloudOff className="h-4 w-4 text-amber-700" />
+                    <span>Queued (Offline)</span>
+                  </>
+                ) : !isOnline ? (
+                  <>
+                    <CloudOff className="h-4 w-4" />
+                    <span>
+                      Queue for Offline Sync
+                      {pendingAttachments.length > 0
+                        ? ` (+${pendingAttachments.length} ${pendingAttachments.length === 1 ? 'Photo' : 'Photos'})`
                         : ''}
                     </span>
                   </>
@@ -987,9 +964,13 @@ export function ReportPreviewCopyModal({
               <p className="text-center text-xs text-slate-500">
                 Link a ClickUp task to post directly.
               </p>
-            ) : !isPosted ? (
+            ) : !isPosted && !queuedOfflineBanner ? (
               <p className="flex items-center justify-center gap-1.5 text-center text-[11px] text-slate-500">
-                {pendingAttachments.length > 0 ? (
+                {!isOnline ? (
+                  <span>
+                    Offline — saves locally in the Offline Queue and syncs to ClickUp ({targetClickUpStatus}) when back online.
+                  </span>
+                ) : pendingAttachments.length > 0 ? (
                   <>
                     <Paperclip className="h-3 w-3 shrink-0 text-slate-400" />
                     <span>

@@ -8,6 +8,7 @@ import {
   Calendar,
   CheckCircle2,
   ChevronRight,
+  CloudOff,
   ExternalLink,
   Filter,
   FolderKanban,
@@ -21,7 +22,11 @@ import {
   X,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
-import type { ClickUpTask, TaskPriority } from '@/types';
+import type {
+  ClickUpTask,
+  QueuedClickUpPost,
+  TaskPriority,
+} from '@/types';
 
 export interface PostedTaskIndicator {
   postedAt: string;
@@ -39,6 +44,7 @@ interface AssignedTasksPanelProps {
   error: string | null;
   selectedTaskId: string | null;
   postedTasksById?: Record<string, PostedTaskIndicator>;
+  queuedTasksById?: Record<string, QueuedClickUpPost>;
   sessionPostedTaskIds?: string[];
   onToggleIncludeClosed: (next: boolean) => void;
   onRefresh: () => void;
@@ -194,6 +200,7 @@ export function AssignedTasksPanel({
   error,
   selectedTaskId,
   postedTasksById = {},
+  queuedTasksById = {},
   sessionPostedTaskIds = [],
   onToggleIncludeClosed,
   onRefresh,
@@ -692,6 +699,7 @@ export function AssignedTasksPanel({
               ? PRIORITY_STYLES[task.priority]
               : null;
             const postedMeta = postedTasksById[task.id];
+            const queuedMeta = queuedTasksById[task.id];
             const statusMeta = getStatusBadgeStyle(task.status);
 
             return (
@@ -719,7 +727,23 @@ export function AssignedTasksPanel({
                     >
                       {statusMeta.label}
                     </span>
-                    {postedMeta && (
+                    {queuedMeta && (
+                      <span
+                        title={`Report queued offline on ${new Date(queuedMeta.queuedAt).toLocaleString()} (${queuedMeta.targetStatus})`}
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold',
+                          queuedMeta.status === 'failed'
+                            ? 'border-red-200 bg-red-50 text-red-700'
+                            : 'border-amber-200 bg-amber-50 text-amber-800'
+                        )}
+                      >
+                        <CloudOff className="h-3 w-3" />
+                        {queuedMeta.status === 'failed'
+                          ? 'Sync Failed'
+                          : 'Queued (Offline)'}
+                      </span>
+                    )}
+                    {postedMeta && !queuedMeta && (
                       <span
                         title={`Report posted on ${new Date(postedMeta.postedAt).toLocaleString()}`}
                         className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 text-[11px] font-semibold text-emerald-700"

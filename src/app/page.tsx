@@ -5,11 +5,13 @@ import {
   CheckCircle2,
   ClipboardCheck,
   ClipboardList,
+  Clock,
   FileEdit,
   History,
   Mic,
   Save,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import {
   AssignedTasksPanel,
@@ -18,6 +20,7 @@ import {
 } from '@/components/AssignedTasksPanel';
 import { FollowUpForm } from '@/components/FollowUpForm';
 import { InputConfirmationCard } from '@/components/InputConfirmationCard';
+import { OfflineStatusBanner } from '@/components/OfflineStatusBanner';
 import { PhotoPreviewGrid } from '@/components/PhotoPreviewGrid';
 import { QuoteReviewSection } from '@/components/QuoteReviewSection';
 import { ReportPreviewCopyModal } from '@/components/ReportPreviewCopyModal';
@@ -25,12 +28,14 @@ import { ServiceHistoryView } from '@/components/ServiceHistoryView';
 import { UserProfileDropdown } from '@/components/UserProfileDropdown';
 import { VoiceMarkdownEditor } from '@/components/VoiceMarkdownEditor';
 import { useAssignedClickUpTasks } from '@/hooks/useAssignedClickUpTasks';
+import { useOfflinePostQueue } from '@/hooks/useOfflinePostQueue';
 import { useServiceHistory } from '@/hooks/useServiceHistory';
 import { cn } from '@/lib/cn';
 import {
-  clearDraftFromSession,
-  loadDraftFromSession,
-  saveDraftToSession,
+  clearActiveDraft,
+  hasMeaningfulDraftContent,
+  loadActiveDraft,
+  saveActiveDraft,
 } from '@/services/historyStorageService';
 import {
   buildStructuredDraftMarkdown,
@@ -41,6 +46,7 @@ import {
 import type {
   ClickUpTask,
   FollowUpItem,
+  QueuedClickUpPost,
   QuoteItem,
   ServiceReport,
   StructuredReportDraft,
@@ -151,6 +157,10 @@ export default function HomePage() {
     createEmptyReport(undefined, DEFAULT_PRIMARY_USER.name, DEFAULT_LANG)
   );
   const [draftHydrated, setDraftHydrated] = useState(false);
+  const [restoredDraftSavedAt, setRestoredDraftSavedAt] = useState<
+    string | null
+  >(null);
+  const [lastAutoSavedAt, setLastAutoSavedAt] = useState<string | null>(null);
   const [previewModalReport, setPreviewModalReport] =
     useState<ServiceReport | null>(null);
   const [modalAutoSave, setModalAutoSave] = useState(true);
@@ -179,14 +189,59 @@ export default function HomePage() {
     setToast(message);
   }, []);
 
+  const getClickUpTokenForUser = useCallback(
+    (userProfileId: string): string | undefined => {
+      return users.find((u) => u.id === userProfileId)?.clickupApiToken;
+    },
+    [users]
+  );
+
+  const offlineQueue = useOfflinePostQueue({
+    getClickUpTokenForUser,
+    onItemSynced: async (syncedReport, queuedItem) => {
+      await historyState.saveToHistory(syncedReport);
+      if (queuedItem.taskId) {
+        setSessionPostedTaskIds((prev) =>
+          prev.includes(queuedItem.taskId)
+            ? prev
+            : [...prev, queuedItem.taskId]
+        );
+        if (syncedReport.clickUpStatusUpdatedTo) {
+          tasksState.applyLocalTaskStatus(
+            queuedItem.taskId,
+            syncedReport.clickUpStatusUpdatedTo
+          );
+        }
+        void tasksState.refresh({ silent: true });
+      }
+    },
+    onSyncBatchComplete: ({ syncedCount, failedCount }) => {
+      if (syncedCount > 0 && failedCount === 0) {
+        showToast(
+          `Synced ${syncedCount} queued ${syncedCount === 1 ? 'report' : 'reports'} to ClickUp`
+        );
+      } else if (syncedCount > 0 && failedCount > 0) {
+        showToast(
+          `Synced ${syncedCount}, ${failedCount} failed — tap Retry in queue`
+        );
+      } else if (failedCount > 0) {
+        showToast(
+          `${failedCount} queued ${failedCount === 1 ? 'report' : 'reports'} failed to sync — tap Retry`
+        );
+      }
+    },
+  });
+
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), 3200);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Hydrate persisted user list, active user ID, and active report draft on mount
+  // Hydrate persisted user list, active user ID, and active report draft (IndexedDB) on mount
   useEffect(() => {
+    let cancelled = false;
+
     const storedUsers = readStoredUsers();
     let initialUsers = [DEFAULT_PRIMARY_USER];
     if (storedUsers && storedUsers.length > 0) {
@@ -214,19 +269,28 @@ export default function HomePage() {
       initialUsers.find((u) => u.id === initialActiveId)?.name ??
       DEFAULT_PRIMARY_USER.name;
 
-    const existingDraft = loadDraftFromSession();
-    if (existingDraft) {
-      setReport({
-        ...existingDraft,
-        technicianName: existingDraft.technicianName || activeName,
-      });
-    } else {
-      setReport((prev) => ({
-        ...prev,
-        technicianName: activeName,
-      }));
-    }
-    setDraftHydrated(true);
+    void (async () => {
+      const restored = await loadActiveDraft();
+      if (cancelled) return;
+      if (restored) {
+        setReport({
+          ...restored.report,
+          technicianName: restored.report.technicianName || activeName,
+        });
+        setRestoredDraftSavedAt(restored.savedAt);
+        setLastAutoSavedAt(restored.savedAt);
+      } else {
+        setReport((prev) => ({
+          ...prev,
+          technicianName: activeName,
+        }));
+      }
+      setDraftHydrated(true);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Merge server-configured status from API without re-adding deleted users or hardcoded extras
@@ -288,11 +352,36 @@ export default function HomePage() {
     tasksState.technicians,
   ]);
 
-  // Persist active working draft
+  // Debounced (~800ms) auto-save of active in-progress draft to IndexedDB
   useEffect(() => {
     if (!draftHydrated) return;
-    saveDraftToSession(report);
+
+    if (!hasMeaningfulDraftContent(report)) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void saveActiveDraft(report).then((savedAt) => {
+        setLastAutoSavedAt(savedAt);
+      });
+    }, 800);
+
+    return () => window.clearTimeout(timer);
   }, [report, draftHydrated]);
+
+  const handleDiscardDraft = useCallback(async () => {
+    await clearActiveDraft();
+    setRestoredDraftSavedAt(null);
+    setLastAutoSavedAt(null);
+    setReport(
+      createEmptyReport(
+        undefined,
+        activeUser.name,
+        report.speechLang || DEFAULT_LANG
+      )
+    );
+    showToast('Draft discarded');
+  }, [activeUser.name, report.speechLang, showToast]);
 
   const handleSelectUser = useCallback(
     (nextUserId: string) => {
@@ -453,6 +542,7 @@ export default function HomePage() {
       activeUser.name,
       report.speechLang || DEFAULT_LANG
     );
+    setRestoredDraftSavedAt(null);
     setReport(fresh);
     setActiveTab('editor');
     showToast(
@@ -466,6 +556,9 @@ export default function HomePage() {
       activeUser.name,
       report.speechLang || DEFAULT_LANG
     );
+    setRestoredDraftSavedAt(null);
+    setLastAutoSavedAt(null);
+    void clearActiveDraft();
     setReport(fresh);
     setActiveTab('editor');
     showToast(`Started ad-hoc report for ${activeUser.name}`);
@@ -790,6 +883,16 @@ export default function HomePage() {
 
       {/* Main Content Container */}
       <main className="mx-auto max-w-4xl px-4 pt-4">
+        <OfflineStatusBanner
+          isOnline={offlineQueue.isOnline}
+          queuedItems={offlineQueue.queuedItems}
+          syncing={offlineQueue.syncing}
+          syncProgressLabel={offlineQueue.syncProgressLabel}
+          onSyncAll={() => void offlineQueue.syncQueue()}
+          onRetryItem={(id) => void offlineQueue.retryItem(id)}
+          onRemoveItem={(id) => void offlineQueue.removeItem(id)}
+        />
+
         {activeTab === 'tasks' && (
           <AssignedTasksPanel
             tasks={tasksState.tasks}
@@ -802,6 +905,7 @@ export default function HomePage() {
             error={tasksState.error}
             selectedTaskId={report.taskId}
             postedTasksById={postedTasksById}
+            queuedTasksById={offlineQueue.queuedTasksById}
             sessionPostedTaskIds={sessionPostedTaskIds}
             onToggleIncludeClosed={setIncludeClosedTasks}
             onRefresh={() => void tasksState.refresh()}
@@ -812,6 +916,46 @@ export default function HomePage() {
 
         {activeTab === 'editor' && (
           <div className="space-y-4">
+            {restoredDraftSavedAt ? (
+              <div
+                id="banner-draft-restored"
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs text-blue-950"
+              >
+                <div className="flex items-center gap-2 font-medium">
+                  <Clock className="h-3.5 w-3.5 shrink-0 text-blue-700" />
+                  <span>
+                    Draft restored (saved at{' '}
+                    {new Date(restoredDraftSavedAt).toLocaleTimeString([], {
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })}
+                    )
+                  </span>
+                </div>
+                <button
+                  id="btn-discard-draft"
+                  type="button"
+                  onClick={() => void handleDiscardDraft()}
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-blue-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 transition hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>Discard Draft</span>
+                </button>
+              </div>
+            ) : lastAutoSavedAt && hasDraftContent ? (
+              <div className="flex items-center justify-end gap-1.5 text-[11px] text-slate-500">
+                <Clock className="h-3 w-3 text-slate-400" />
+                <span>
+                  Draft auto-saved at{' '}
+                  {new Date(lastAutoSavedAt).toLocaleTimeString([], {
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  })}
+                </span>
+              </div>
+            ) : null}
+
             <InputConfirmationCard report={report} onChange={updateReport} />
 
             <VoiceMarkdownEditor
@@ -987,10 +1131,31 @@ export default function HomePage() {
         report={previewModalReport}
         clickupApiToken={activeUser.clickupApiToken}
         senderEmail={activeUser.email}
+        activeUserId={activeUser.id}
+        isOnline={offlineQueue.isOnline}
         autoSaveOnCopy={modalAutoSave}
         onClose={() => setPreviewModalReport(null)}
         onSaveReport={handleSaveCurrentReport}
         onEmailSent={(summary) => showToast(summary)}
+        onQueuedOffline={async (queuedItem: QueuedClickUpPost) => {
+          await offlineQueue.enqueuePost(queuedItem);
+          await historyState.saveToHistory(queuedItem.reportSnapshot);
+          if (queuedItem.reportId === report.id) {
+            await clearActiveDraft();
+            setRestoredDraftSavedAt(null);
+            setLastAutoSavedAt(null);
+            setReport(
+              createEmptyReport(
+                undefined,
+                activeUser.name,
+                report.speechLang || DEFAULT_LANG
+              )
+            );
+          }
+          showToast(
+            `Queued (Offline): ${queuedItem.taskTitle} — will sync automatically when back online`
+          );
+        }}
         onPostedToClickUp={async (updatedReport, meta) => {
           const saved = await historyState.saveToHistory(updatedReport);
           setPreviewModalReport(saved);
@@ -1015,7 +1180,9 @@ export default function HomePage() {
               setReport(saved);
             } else {
               // Full success: clear/reset the Report Editor while preserving user profile, token, and Service History
-              clearDraftFromSession();
+              await clearActiveDraft();
+              setRestoredDraftSavedAt(null);
+              setLastAutoSavedAt(null);
               setReport(
                 createEmptyReport(
                   undefined,

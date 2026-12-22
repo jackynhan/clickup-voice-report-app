@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { compressAttachmentFile } from '@/services/historyStorageService';
+import { createCompressedAttachment } from '@/lib/imageCompression';
 import type { AttachmentCategory, PhotoAttachment } from '@/types';
 
 interface PhotoPreviewGridProps {
@@ -28,6 +28,7 @@ function formatKb(bytes: number): string {
 export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
   const [uploadingCategory, setUploadingCategory] =
     useState<AttachmentCategory | null>(null);
+  const [optimizingLabel, setOptimizingLabel] = useState<string>('');
   const [lightboxItem, setLightboxItem] = useState<PhotoAttachment | null>(
     null
   );
@@ -46,16 +47,32 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
     category: AttachmentCategory
   ) => {
     if (!files || files.length === 0) return;
+    const list = Array.from(files);
+    const kindLabel =
+      category === 'onsite_photo'
+        ? 'photo'
+        : category === 'floor_plan'
+          ? 'floor plan'
+          : 'schematic';
+
     setUploadingCategory(category);
     try {
       const compressed: PhotoAttachment[] = [];
-      for (const file of Array.from(files)) {
-        const item = await compressAttachmentFile(file, category);
+      for (let i = 0; i < list.length; i += 1) {
+        const file = list[i];
+        if (!file) continue;
+        setOptimizingLabel(
+          list.length > 1
+            ? `Optimizing ${kindLabel} ${i + 1} of ${list.length}...`
+            : `Optimizing ${kindLabel}...`
+        );
+        const item = await createCompressedAttachment(file, category);
         compressed.push(item);
       }
       onChange([...photos, ...compressed]);
     } finally {
       setUploadingCategory(null);
+      setOptimizingLabel('');
     }
   };
 
@@ -85,7 +102,7 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
               </span>
             </h3>
             <p className="mt-0.5 text-xs text-slate-500">
-              Rack front/rear photos, fault evidence, before/after checks. Auto-compressed for mobile storage.
+              Rack front/rear photos, fault evidence, before/after checks. Auto-compressed (max 1600px JPEG) for fast mobile uploads.
             </p>
           </div>
 
@@ -113,9 +130,23 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
             ) : (
               <Camera className="h-4 w-4" />
             )}
-            <span>Add Photos</span>
+            <span>
+              {uploadingCategory === 'onsite_photo'
+                ? optimizingLabel || 'Optimizing photo...'
+                : 'Add Photos'}
+            </span>
           </button>
         </div>
+
+        {uploadingCategory === 'onsite_photo' && optimizingLabel && (
+          <div
+            role="status"
+            className="mt-3 flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-800"
+          >
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-700" />
+            <span>{optimizingLabel}</span>
+          </div>
+        )}
 
         {onsitePhotos.length === 0 ? (
           <div className="mt-3 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-6 text-center text-xs text-slate-500">
@@ -245,6 +276,18 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
             </button>
           </div>
         </div>
+
+        {(uploadingCategory === 'floor_plan' ||
+          uploadingCategory === 'system_schematic') &&
+          optimizingLabel && (
+            <div
+              role="status"
+              className="mt-3 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900"
+            >
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-700" />
+              <span>{optimizingLabel}</span>
+            </div>
+          )}
 
         {technicalDiagrams.length === 0 ? (
           <div className="mt-3 rounded-xl border border-dashed border-amber-200 bg-amber-50/40 px-4 py-6 text-center text-xs text-slate-600">

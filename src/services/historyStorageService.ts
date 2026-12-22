@@ -1,18 +1,31 @@
+import { createCompressedAttachment } from '@/lib/imageCompression';
 import { getClickUpTaskUrl } from '@/services/reportFormatter';
 import type {
   AttachmentCategory,
   HistoryQueryFilter,
   PhotoAttachment,
+  QueuedClickUpPost,
   ReportHistoryRepository,
   ServiceReport,
 } from '@/types';
 
 const DB_NAME = 'clickup-voice-report-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_REPORTS = 'service_reports';
-const DRAFT_STORAGE_KEY = 'clickup_voice_report_active_draft_v1';
+const STORE_DRAFTS = 'active_drafts';
+const STORE_OFFLINE_QUEUE = 'offline_post_queue';
+const ACTIVE_DRAFT_KEY = 'active';
+const LEGACY_DRAFT_STORAGE_KEY = 'clickup_voice_report_active_draft_v1';
+
+interface StoredDraftEnvelope {
+  key: string;
+  report: ServiceReport;
+  savedAt: string;
+}
 
 const memoryFallbackStore = new Map<string, ServiceReport>();
+const memoryDraftStore = new Map<string, StoredDraftEnvelope>();
+const memoryQueueStore = new Map<string, QueuedClickUpPost>();
 
 function isBrowserIndexedDBAvailable(): boolean {
   return (
@@ -36,6 +49,16 @@ function openDatabase(): Promise<IDBDatabase> {
         store.createIndex('serviceDate', 'serviceDate', { unique: false });
         store.createIndex('clientName', 'clientName', { unique: false });
         store.createIndex('updatedAt', 'updatedAt', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_DRAFTS)) {
+        db.createObjectStore(STORE_DRAFTS, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(STORE_OFFLINE_QUEUE)) {
+        const queueStore = db.createObjectStore(STORE_OFFLINE_QUEUE, {
+          keyPath: 'id',
+        });
+        queueStore.createIndex('queuedAt', 'queuedAt', { unique: false });
+        queueStore.createIndex('taskId', 'taskId', { unique: false });
       }
     };
 
@@ -244,13 +267,152 @@ class IndexedDBReportRepository implements ReportHistoryRepository {
 export const historyStorageService: ReportHistoryRepository =
   new IndexedDBReportRepository();
 
+/**
+ * Returns true if the draft contains any real technician input or linked task
+ * worth persisting and restoring across reloads.
+ */
+export function hasMeaningfulDraftContent(
+  report: ServiceReport | null | undefined
+): boolean {
+  if (!report) return false;
+  return Boolean(
+    report.taskId ||
+      report.taskTitle.trim() ||
+      report.clientName.trim() ||
+      report.siteLocation.trim() ||
+      report.rawTranscript?.trim() ||
+      report.summaryNotesMarkdown.trim() ||
+      report.structuredDraft?.findings.some((f) => f.trim()) ||
+      report.structuredDraft?.actionsTaken.some((a) => a.trim()) ||
+      report.structuredDraft?.testingAndHandover.trim() ||
+      report.photos.length > 0 ||
+      report.followUps.some((f) => f.title.trim() || f.notes.trim()) ||
+      report.quoteItems.some((q) => q.equipmentName.trim() || q.engineeringNotes.trim()) ||
+      report.quoteHandoffSummary.trim()
+  );
+}
+
+/**
+ * Persists the active in-progress report draft (including compressed photos)
+ * to IndexedDB so it survives page reloads and offline sessions.
+ */
+export async function saveActiveDraft(report: ServiceReport): Promise<string> {
+  const savedAt = report.updatedAt || new Date().toISOString();
+  const resolvedTaskUrl = getClickUpTaskUrl(report) ?? undefined;
+  const envelope: StoredDraftEnvelope = {
+    key: ACTIVE_DRAFT_KEY,
+    report: {
+      ...report,
+      ...(resolvedTaskUrl ? { taskUrl: resolvedTaskUrl } : {}),
+      updatedAt: savedAt,
+    },
+    savedAt,
+  };
+
+  memoryDraftStore.set(ACTIVE_DRAFT_KEY, envelope);
+
+  if (!isBrowserIndexedDBAvailable()) {
+    saveDraftToSession(envelope.report);
+    return savedAt;
+  }
+
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_DRAFTS, 'readwrite');
+      tx.objectStore(STORE_DRAFTS).put(envelope);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () =>
+        reject(tx.error ?? new Error('Failed to persist active draft.'));
+    });
+    db.close();
+  } catch {
+    saveDraftToSession(envelope.report);
+  }
+
+  return savedAt;
+}
+
+/**
+ * Loads the active in-progress draft from IndexedDB (migrating any legacy
+ * localStorage draft automatically if IndexedDB has none).
+ */
+export async function loadActiveDraft(): Promise<{
+  report: ServiceReport;
+  savedAt: string;
+} | null> {
+  if (isBrowserIndexedDBAvailable()) {
+    try {
+      const db = await openDatabase();
+      const envelope = await new Promise<StoredDraftEnvelope | null>(
+        (resolve, reject) => {
+          const tx = db.transaction(STORE_DRAFTS, 'readonly');
+          const req = tx.objectStore(STORE_DRAFTS).get(ACTIVE_DRAFT_KEY);
+          req.onsuccess = () =>
+            resolve((req.result as StoredDraftEnvelope | undefined) ?? null);
+          req.onerror = () =>
+            reject(req.error ?? new Error('Failed to read active draft.'));
+        }
+      );
+      db.close();
+
+      if (envelope?.report && hasMeaningfulDraftContent(envelope.report)) {
+        return {
+          report: envelope.report,
+          savedAt: envelope.savedAt || envelope.report.updatedAt,
+        };
+      }
+    } catch {
+      // Fall through to legacy localStorage / memory fallback
+    }
+  }
+
+  const mem = memoryDraftStore.get(ACTIVE_DRAFT_KEY);
+  if (mem?.report && hasMeaningfulDraftContent(mem.report)) {
+    return { report: mem.report, savedAt: mem.savedAt };
+  }
+
+  const legacy = loadDraftFromSession();
+  if (legacy && hasMeaningfulDraftContent(legacy)) {
+    return { report: legacy, savedAt: legacy.updatedAt };
+  }
+
+  return null;
+}
+
+/**
+ * Clears the persisted active draft from both IndexedDB and legacy localStorage.
+ */
+export async function clearActiveDraft(): Promise<void> {
+  memoryDraftStore.delete(ACTIVE_DRAFT_KEY);
+  clearDraftFromSession();
+
+  if (!isBrowserIndexedDBAvailable()) return;
+
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_DRAFTS, 'readwrite');
+      tx.objectStore(STORE_DRAFTS).delete(ACTIVE_DRAFT_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () =>
+        reject(tx.error ?? new Error('Failed to clear active draft.'));
+    });
+    db.close();
+  } catch {
+    // Already cleared in memory and localStorage
+  }
+}
+
 export function saveDraftToSession(report: ServiceReport): void {
   if (typeof window === 'undefined') return;
   try {
-    // Store lightweight draft without bloating localStorage quota if photos are large
     const approxSize = JSON.stringify(report).length;
     if (approxSize < 3_500_000) {
-      window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(report));
+      window.localStorage.setItem(
+        LEGACY_DRAFT_STORAGE_KEY,
+        JSON.stringify(report)
+      );
     }
   } catch {
     // Ignore storage quota errors on mobile browsers
@@ -260,7 +422,7 @@ export function saveDraftToSession(report: ServiceReport): void {
 export function loadDraftFromSession(): ServiceReport | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+    const raw = window.localStorage.getItem(LEGACY_DRAFT_STORAGE_KEY);
     if (!raw) return null;
     return JSON.parse(raw) as ServiceReport;
   } catch {
@@ -271,125 +433,101 @@ export function loadDraftFromSession(): ServiceReport | null {
 export function clearDraftFromSession(): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_DRAFT_STORAGE_KEY);
   } catch {
     // Ignore
   }
 }
 
+// ============================================================================
+// Offline Post Queue (IndexedDB Store)
+// ============================================================================
+
+export async function enqueueOfflinePost(
+  item: QueuedClickUpPost
+): Promise<QueuedClickUpPost> {
+  memoryQueueStore.set(item.id, item);
+
+  if (!isBrowserIndexedDBAvailable()) {
+    return item;
+  }
+
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_OFFLINE_QUEUE, 'readwrite');
+      tx.objectStore(STORE_OFFLINE_QUEUE).put(item);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () =>
+        reject(tx.error ?? new Error('Failed to save item to offline queue.'));
+    });
+    db.close();
+  } catch {
+    // Kept in memoryQueueStore fallback
+  }
+
+  return item;
+}
+
+export async function updateOfflineQueueItem(
+  item: QueuedClickUpPost
+): Promise<QueuedClickUpPost> {
+  return enqueueOfflinePost(item);
+}
+
+export async function listOfflineQueue(): Promise<QueuedClickUpPost[]> {
+  if (!isBrowserIndexedDBAvailable()) {
+    return Array.from(memoryQueueStore.values()).sort((a, b) =>
+      a.queuedAt.localeCompare(b.queuedAt)
+    );
+  }
+
+  try {
+    const db = await openDatabase();
+    const items = await new Promise<QueuedClickUpPost[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_OFFLINE_QUEUE, 'readonly');
+      const req = tx.objectStore(STORE_OFFLINE_QUEUE).getAll();
+      req.onsuccess = () =>
+        resolve((req.result as QueuedClickUpPost[]) ?? []);
+      req.onerror = () =>
+        reject(req.error ?? new Error('Failed to read offline queue.'));
+    });
+    db.close();
+    return items.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
+  } catch {
+    return Array.from(memoryQueueStore.values()).sort((a, b) =>
+      a.queuedAt.localeCompare(b.queuedAt)
+    );
+  }
+}
+
+export async function removeOfflineQueueItem(id: string): Promise<void> {
+  memoryQueueStore.delete(id);
+  if (!isBrowserIndexedDBAvailable()) return;
+
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_OFFLINE_QUEUE, 'readwrite');
+      tx.objectStore(STORE_OFFLINE_QUEUE).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () =>
+        reject(
+          tx.error ?? new Error('Failed to remove item from offline queue.')
+        );
+    });
+    db.close();
+  } catch {
+    // Already deleted from memory fallback
+  }
+}
+
 /**
- * Compresses mobile camera photos or floor-plan/schematic uploads into a compact
- * JPEG data URL suitable for IndexedDB storage while keeping schematic labels readable.
+ * Delegates to the shared client-side canvas image compression helper.
  */
 export async function compressAttachmentFile(
   file: File,
   category: AttachmentCategory
 ): Promise<PhotoAttachment> {
-  const id =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-  const maxDimension = category === 'onsite_photo' ? 1440 : 2048;
-  const quality = category === 'onsite_photo' ? 0.76 : 0.86;
-
-  const rawDataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(new Error('Failed to read image file.'));
-    reader.readAsDataURL(file);
-  });
-
-  if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') {
-    return {
-      id,
-      category,
-      fileName: file.name,
-      mimeType: file.type || 'application/octet-stream',
-      sizeBytes: file.size,
-      dataUrl: rawDataUrl,
-      caption: '',
-      label:
-        category === 'floor_plan'
-          ? 'Floor Plan'
-          : category === 'system_schematic'
-            ? 'System Schematic'
-            : undefined,
-      createdAt: new Date().toISOString(),
-    };
-  }
-
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Image decode failed.'));
-      el.src = rawDataUrl;
-    });
-
-    let targetWidth = img.naturalWidth || img.width;
-    let targetHeight = img.naturalHeight || img.height;
-
-    if (targetWidth > maxDimension || targetHeight > maxDimension) {
-      if (targetWidth >= targetHeight) {
-        targetHeight = Math.round((targetHeight * maxDimension) / targetWidth);
-        targetWidth = maxDimension;
-      } else {
-        targetWidth = Math.round((targetWidth * maxDimension) / targetHeight);
-        targetHeight = maxDimension;
-      }
-    }
-
-    const canvas = document.createElement('canvas');
-    canvas.width = targetWidth;
-    canvas.height = targetHeight;
-    const ctx = canvas.getContext('2d');
-
-    if (!ctx) {
-      throw new Error('Canvas 2D context unavailable.');
-    }
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, targetWidth, targetHeight);
-    ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
-
-    const compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
-    const estimatedBytes = Math.round((compressedDataUrl.length * 3) / 4);
-
-    return {
-      id,
-      category,
-      fileName: file.name,
-      mimeType: 'image/jpeg',
-      sizeBytes: estimatedBytes,
-      width: targetWidth,
-      height: targetHeight,
-      dataUrl: compressedDataUrl,
-      caption: '',
-      label:
-        category === 'floor_plan'
-          ? 'Floor Plan'
-          : category === 'system_schematic'
-            ? 'System Schematic'
-            : undefined,
-      createdAt: new Date().toISOString(),
-    };
-  } catch {
-    return {
-      id,
-      category,
-      fileName: file.name,
-      mimeType: file.type,
-      sizeBytes: file.size,
-      dataUrl: rawDataUrl,
-      caption: '',
-      label:
-        category === 'floor_plan'
-          ? 'Floor Plan'
-          : category === 'system_schematic'
-            ? 'System Schematic'
-            : undefined,
-      createdAt: new Date().toISOString(),
-    };
-  }
+  return createCompressedAttachment(file, category);
 }

@@ -231,3 +231,26 @@ export interface ReportHistoryRepository {
   listTechnicians(): Promise<string[]>;
   exportAll(): Promise<ServiceReport[]>;
 }
+
+export type OfflineQueueItemStatus = 'queued' | 'syncing' | 'failed';
+
+export interface QueuedClickUpPost {
+  id: string;
+  reportId: string;
+  taskId: string;
+  taskTitle: string;
+  clientName: string;
+  commentText: string;
+  targetStatus: 'TO BILL' | 'FOLLOW UP REQUIRED';
+  attachments: PhotoAttachment[];
+  uploadedAttachmentIds: string[];
+  commentPosted: boolean;
+  statusUpdated: boolean;
+  userProfileId: string;
+  queuedAt: string;
+  lastAttemptAt?: string;
+  attempts: number;
+  status: OfflineQueueItemStatus;
+  lastError?: string;
+  reportSnapshot: ServiceReport;
+}
