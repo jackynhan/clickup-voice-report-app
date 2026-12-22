@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { resolveClickUpToken } from '@/lib/clickupAuth';
 import { fetchAssignedClickUpTasks } from '@/services/clickupReadService';
 
 export const dynamic = 'force-dynamic';
@@ -13,10 +14,12 @@ export async function GET(request: NextRequest) {
   const includeClosed =
     request.nextUrl.searchParams.get('includeClosed') === 'true';
   const includeDebug = request.nextUrl.searchParams.get('debug') === '1';
+  const apiTokenOverride = resolveClickUpToken(request);
 
   const result = await fetchAssignedClickUpTasks({
     technicianKey,
     userIdOverride,
+    apiTokenOverride,
     search,
     includeClosed,
     includeDebug,

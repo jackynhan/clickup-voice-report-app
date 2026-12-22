@@ -31,6 +31,7 @@ export interface UserProfile {
   id: string;
   name: string;
   clickupUserId: string;
+  clickupApiToken?: string;
   serverConfigured?: boolean;
 }
 

@@ -78,11 +78,16 @@ function readStoredUsers(): UserProfile[] | null {
       ) {
         clickupUserId = DEFAULT_PRIMARY_USER.clickupUserId;
       }
+      const clickupApiToken =
+        typeof obj.clickupApiToken === 'string' && obj.clickupApiToken.trim()
+          ? obj.clickupApiToken.trim()
+          : undefined;
       if (id && name) {
         clean.push({
           id,
           name,
           clickupUserId,
+          ...(clickupApiToken ? { clickupApiToken } : {}),
           serverConfigured: Boolean(obj.serverConfigured),
         });
       }
@@ -149,7 +154,8 @@ export default function HomePage() {
   const tasksState = useAssignedClickUpTasks(
     activeUser.id,
     activeUser.clickupUserId,
-    includeClosedTasks
+    includeClosedTasks,
+    activeUser.clickupApiToken
   );
   const historyState = useServiceHistory();
 
@@ -222,15 +228,21 @@ export default function HomePage() {
         !hadLocalUserList &&
         tasksState.technicians.some((t) => t.configured)
       ) {
-        const prevMap = new Map(prev.map((u) => [u.id, u.clickupUserId]));
-        const seeded: UserProfile[] = tasksState.technicians.map((t) => ({
-          id: t.key,
-          name: t.name,
-          clickupUserId:
-            prevMap.get(t.key) ||
-            (t.key === 'jacky' ? DEFAULT_PRIMARY_USER.clickupUserId : ''),
-          serverConfigured: t.configured,
-        }));
+        const prevMap = new Map(prev.map((u) => [u.id, u]));
+        const seeded: UserProfile[] = tasksState.technicians.map((t) => {
+          const prevUser = prevMap.get(t.key);
+          return {
+            id: t.key,
+            name: t.name,
+            clickupUserId:
+              prevUser?.clickupUserId ||
+              (t.key === 'jacky' ? DEFAULT_PRIMARY_USER.clickupUserId : ''),
+            ...(prevUser?.clickupApiToken
+              ? { clickupApiToken: prevUser.clickupApiToken }
+              : {}),
+            serverConfigured: t.configured,
+          };
+        });
         saveStoredUsers(seeded);
         return seeded;
       }
@@ -283,7 +295,11 @@ export default function HomePage() {
   );
 
   const handleAddUser = useCallback(
-    (payload: { name: string; clickupUserId: string }) => {
+    (payload: {
+      name: string;
+      clickupUserId: string;
+      clickupApiToken?: string;
+    }) => {
       const slug = payload.name
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
@@ -293,10 +309,12 @@ export default function HomePage() {
         ? `${baseId}-${Date.now().toString(36).slice(-4)}`
         : baseId;
 
+      const cleanToken = payload.clickupApiToken?.trim() || undefined;
       const newUser: UserProfile = {
         id: uniqueId,
         name: payload.name,
         clickupUserId: payload.clickupUserId,
+        ...(cleanToken ? { clickupApiToken: cleanToken } : {}),
         serverConfigured: false,
       };
 
@@ -322,19 +340,32 @@ export default function HomePage() {
   );
 
   const handleEditUser = useCallback(
-    (userId: string, payload: { name: string; clickupUserId: string }) => {
+    (
+      userId: string,
+      payload: {
+        name: string;
+        clickupUserId: string;
+        clickupApiToken?: string;
+      }
+    ) => {
       const existing = users.find((u) => u.id === userId);
       const prevClickUpId = existing?.clickupUserId ?? '';
+      const prevToken = existing?.clickupApiToken ?? '';
+      const cleanToken = payload.clickupApiToken?.trim() || undefined;
 
-      const nextUsers = users.map((u) =>
-        u.id === userId
-          ? {
-              ...u,
-              name: payload.name,
-              clickupUserId: payload.clickupUserId,
-            }
-          : u
-      );
+      const nextUsers = users.map((u) => {
+        if (u.id !== userId) return u;
+        const updatedUser: UserProfile = {
+          id: u.id,
+          name: payload.name,
+          clickupUserId: payload.clickupUserId,
+          serverConfigured: u.serverConfigured,
+        };
+        if (cleanToken) {
+          updatedUser.clickupApiToken = cleanToken;
+        }
+        return updatedUser;
+      });
 
       setUsers(nextUsers);
       setHadLocalUserList(true);
@@ -346,7 +377,10 @@ export default function HomePage() {
           technicianName: payload.name,
           updatedAt: new Date().toISOString(),
         }));
-        if (prevClickUpId === payload.clickupUserId) {
+        if (
+          prevClickUpId === payload.clickupUserId &&
+          prevToken === (cleanToken ?? '')
+        ) {
           void tasksState.refresh();
         }
       }
@@ -899,6 +933,7 @@ export default function HomePage() {
       <ReportPreviewCopyModal
         open={Boolean(previewModalReport)}
         report={previewModalReport}
+        clickupApiToken={activeUser.clickupApiToken}
         autoSaveOnCopy={modalAutoSave}
         onClose={() => setPreviewModalReport(null)}
         onSaveReport={handleSaveCurrentReport}

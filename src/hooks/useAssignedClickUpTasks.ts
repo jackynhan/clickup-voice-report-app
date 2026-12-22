@@ -28,7 +28,8 @@ export interface UseAssignedClickUpTasksReturn {
 export function useAssignedClickUpTasks(
   technicianKey: string,
   userIdOverride?: string,
-  includeClosed = false
+  includeClosed = false,
+  apiTokenOverride?: string
 ): UseAssignedClickUpTasksReturn {
   const [tasks, setTasks] = useState<ClickUpTask[]>([]);
   const [source, setSource] = useState<'clickup' | 'mock' | 'unconfigured'>(
@@ -67,9 +68,16 @@ export function useAssignedClickUpTasks(
         params.set('includeClosed', 'true');
       }
 
+      const headers: HeadersInit = {};
+      const customToken = apiTokenOverride?.trim();
+      if (customToken) {
+        headers['X-ClickUp-Token'] = customToken;
+      }
+
       const url = `/api/clickup/assigned-tasks${params.toString() ? `?${params.toString()}` : ''}`;
       const response = await fetch(url, {
         method: 'GET',
+        headers,
         cache: 'no-store',
       });
 
@@ -107,7 +115,7 @@ export function useAssignedClickUpTasks(
         setLoading(false);
       }
     }
-  }, [technicianKey, userIdOverride, includeClosed]);
+  }, [technicianKey, userIdOverride, includeClosed, apiTokenOverride]);
 
   useEffect(() => {
     void refresh();

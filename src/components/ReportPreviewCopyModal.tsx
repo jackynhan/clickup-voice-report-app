@@ -24,6 +24,7 @@ import type { PhotoAttachment, ServiceReport } from '@/types';
 interface ReportPreviewCopyModalProps {
   open: boolean;
   report: ServiceReport | null;
+  clickupApiToken?: string;
   autoSaveOnCopy?: boolean;
   onClose: () => void;
   onSaveReport?: (report: ServiceReport) => Promise<void>;
@@ -125,6 +126,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 export function ReportPreviewCopyModal({
   open,
   report,
+  clickupApiToken,
   autoSaveOnCopy = true,
   onClose,
   onSaveReport,
@@ -233,6 +235,17 @@ export function ReportPreviewCopyModal({
     }
   };
 
+  const buildClickUpHeaders = (
+    extra?: Record<string, string>
+  ): Record<string, string> => {
+    const headers: Record<string, string> = { ...(extra ?? {}) };
+    const trimmedToken = clickupApiToken?.trim();
+    if (trimmedToken) {
+      headers['X-ClickUp-Token'] = trimmedToken;
+    }
+    return headers;
+  };
+
   const uploadAttachmentsToClickUp = async (
     taskId: string,
     targets: PhotoAttachment[]
@@ -278,6 +291,7 @@ export function ReportPreviewCopyModal({
 
         const response = await fetch('/api/clickup/upload-attachment', {
           method: 'POST',
+          headers: buildClickUpHeaders(),
           body: formData,
         });
 
@@ -316,7 +330,7 @@ export function ReportPreviewCopyModal({
     try {
       const response = await fetch('/api/clickup/update-status', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildClickUpHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ taskId, status }),
       });
 
@@ -368,7 +382,7 @@ export function ReportPreviewCopyModal({
       // 1. Always send clean plain text with zero raw Markdown syntax to ClickUp
       const response = await fetch('/api/clickup/post-comment', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildClickUpHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           taskId: report.taskId,
           commentText: formatted.plainText,

@@ -320,6 +320,7 @@ function isTaskStrictlyAssignedToTechnician(
 export interface FetchAssignedTasksOptions {
   technicianKey?: string;
   userIdOverride?: string;
+  apiTokenOverride?: string;
   search?: string;
   includeClosed?: boolean;
   includeDebug?: boolean;
@@ -394,6 +395,7 @@ export async function fetchAssignedClickUpTasks(
   const {
     technicianKey,
     userIdOverride,
+    apiTokenOverride,
     search,
     includeClosed = false,
     includeDebug,
@@ -493,8 +495,9 @@ export async function fetchAssignedClickUpTasks(
     });
   };
 
-  // Support both CLICKUP_API_TOKEN and CLICKUP_API_KEY (server-only)
+  // Prefer active user's X-ClickUp-Token header, falling back to server-only env vars
   const apiToken =
+    apiTokenOverride?.trim() ||
     process.env.CLICKUP_API_TOKEN?.trim() ||
     process.env.CLICKUP_API_KEY?.trim();
   const teamId = process.env.CLICKUP_TEAM_ID?.trim();

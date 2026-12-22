@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { resolveClickUpToken } from '@/lib/clickupAuth';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -60,16 +61,14 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const apiToken =
-    process.env.CLICKUP_API_TOKEN?.trim() ||
-    process.env.CLICKUP_API_KEY?.trim();
+  const apiToken = resolveClickUpToken(request);
 
   if (!apiToken) {
     return NextResponse.json(
       {
         success: false,
         error:
-          'CLICKUP_API_TOKEN is not configured on the server. Add it in Vercel Environment Variables to upload attachments to ClickUp.',
+          'ClickUp API Token is not configured. Add a personal token in your user profile or set CLICKUP_API_TOKEN on the server.',
       },
       { status: 503 }
     );

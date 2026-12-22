@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
+  Eye,
+  EyeOff,
+  KeyRound,
   Pencil,
   Plus,
   Trash2,
@@ -13,16 +16,19 @@ import {
 import { cn } from '@/lib/cn';
 import type { UserProfile } from '@/types';
 
+export interface UserProfileFormPayload {
+  name: string;
+  clickupUserId: string;
+  clickupApiToken?: string;
+}
+
 interface UserProfileDropdownProps {
   users: UserProfile[];
   activeUserId: string;
   activeUserName: string;
   onSelectUser: (userId: string) => void;
-  onAddUser: (payload: { name: string; clickupUserId: string }) => void;
-  onEditUser: (
-    userId: string,
-    payload: { name: string; clickupUserId: string }
-  ) => void;
+  onAddUser: (payload: UserProfileFormPayload) => void;
+  onEditUser: (userId: string, payload: UserProfileFormPayload) => void;
   onDeleteUser: (userId: string) => void;
 }
 
@@ -44,6 +50,8 @@ export function UserProfileDropdown({
   const [mode, setMode] = useState<DropdownMode>({ type: 'list' });
   const [draftName, setDraftName] = useState('');
   const [draftClickUpId, setDraftClickUpId] = useState('');
+  const [draftApiToken, setDraftApiToken] = useState('');
+  const [showApiToken, setShowApiToken] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -59,6 +67,7 @@ export function UserProfileDropdown({
       ) {
         setOpen(false);
         setMode({ type: 'list' });
+        setShowApiToken(false);
         setValidationError(null);
       }
     };
@@ -67,6 +76,7 @@ export function UserProfileDropdown({
       if (event.key === 'Escape') {
         if (mode.type !== 'list') {
           setMode({ type: 'list' });
+          setShowApiToken(false);
           setValidationError(null);
         } else {
           setOpen(false);
@@ -91,6 +101,8 @@ export function UserProfileDropdown({
   const openAddForm = () => {
     setDraftName('');
     setDraftClickUpId('');
+    setDraftApiToken('');
+    setShowApiToken(false);
     setValidationError(null);
     setMode({ type: 'add' });
   };
@@ -98,12 +110,15 @@ export function UserProfileDropdown({
   const openEditForm = (user: UserProfile) => {
     setDraftName(user.name);
     setDraftClickUpId(user.clickupUserId);
+    setDraftApiToken(user.clickupApiToken ?? '');
+    setShowApiToken(false);
     setValidationError(null);
     setMode({ type: 'edit', userId: user.id });
   };
 
   const cancelForm = () => {
     setMode({ type: 'list' });
+    setShowApiToken(false);
     setValidationError(null);
   };
 
@@ -112,6 +127,7 @@ export function UserProfileDropdown({
 
     const trimmedName = draftName.trim();
     const trimmedClickUpId = draftClickUpId.trim();
+    const trimmedApiToken = draftApiToken.trim();
 
     if (!trimmedName) {
       setValidationError('User Name cannot be empty.');
@@ -128,16 +144,25 @@ export function UserProfileDropdown({
       return;
     }
 
+    if (trimmedApiToken && /\s/.test(trimmedApiToken)) {
+      setValidationError('ClickUp API Token cannot contain spaces.');
+      return;
+    }
+
+    const payload: UserProfileFormPayload = {
+      name: trimmedName,
+      clickupUserId: trimmedClickUpId,
+      clickupApiToken: trimmedApiToken || undefined,
+    };
+
     if (mode.type === 'add') {
-      onAddUser({ name: trimmedName, clickupUserId: trimmedClickUpId });
+      onAddUser(payload);
     } else if (mode.type === 'edit') {
-      onEditUser(mode.userId, {
-        name: trimmedName,
-        clickupUserId: trimmedClickUpId,
-      });
+      onEditUser(mode.userId, payload);
     }
 
     setMode({ type: 'list' });
+    setShowApiToken(false);
     setValidationError(null);
     setOpen(false);
   };
@@ -145,6 +170,7 @@ export function UserProfileDropdown({
   const handleSelectRow = (userId: string) => {
     onSelectUser(userId);
     setMode({ type: 'list' });
+    setShowApiToken(false);
     setValidationError(null);
     setOpen(false);
   };
@@ -160,6 +186,7 @@ export function UserProfileDropdown({
           setOpen((prev) => !prev);
           if (open) {
             setMode({ type: 'list' });
+            setShowApiToken(false);
             setValidationError(null);
           }
         }}
@@ -184,7 +211,7 @@ export function UserProfileDropdown({
         <div
           role="menu"
           aria-label="User selection and profile settings"
-          className="absolute right-0 mt-2 w-[300px] origin-top-right rounded-2xl border border-slate-200 bg-white shadow-xl ring-1 ring-slate-900/5 sm:w-[320px]"
+          className="absolute right-0 mt-2 w-[308px] origin-top-right rounded-2xl border border-slate-200 bg-white shadow-xl ring-1 ring-slate-900/5 sm:w-[336px]"
         >
           {mode.type === 'add' || mode.type === 'edit' ? (
             <form onSubmit={handleFormSubmit} className="space-y-3 p-3.5">
@@ -252,6 +279,51 @@ export function UserProfileDropdown({
                 </p>
               </div>
 
+              <div>
+                <label
+                  htmlFor="input-dropdown-clickup-token"
+                  className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+                >
+                  ClickUp API Token
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    id="input-dropdown-clickup-token"
+                    type={showApiToken ? 'text' : 'password'}
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={draftApiToken}
+                    onChange={(e) => {
+                      setDraftApiToken(e.target.value);
+                      if (validationError) setValidationError(null);
+                    }}
+                    placeholder="pk_..."
+                    className="font-mono-code min-h-[42px] w-full rounded-xl border border-slate-300 bg-white pl-3 pr-10 text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  />
+                  <button
+                    id="btn-toggle-clickup-token-visibility"
+                    type="button"
+                    onClick={() => setShowApiToken((prev) => !prev)}
+                    className="absolute right-1 inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                    aria-label={
+                      showApiToken
+                        ? 'Hide ClickUp API Token'
+                        : 'Show ClickUp API Token'
+                    }
+                    title={showApiToken ? 'Hide token' : 'Show token'}
+                  >
+                    {showApiToken ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Optional — leave blank to use the server default token.
+                </p>
+              </div>
+
               {validationError && (
                 <p
                   role="alert"
@@ -286,7 +358,7 @@ export function UserProfileDropdown({
                   Users ({users.length})
                 </p>
                 <p className="text-[11px] text-slate-400">
-                  Switch active user or tap pencil to edit Name &amp; ClickUp ID
+                  Switch active user or tap pencil to edit profile &amp; token
                 </p>
               </div>
 
@@ -294,6 +366,7 @@ export function UserProfileDropdown({
                 {users.map((user) => {
                   const isActive = user.id === activeUserId;
                   const canDelete = !isActive && users.length > 1;
+                  const hasCustomToken = Boolean(user.clickupApiToken?.trim());
                   const subtitle = user.clickupUserId
                     ? `ID: ${user.clickupUserId}`
                     : user.serverConfigured
@@ -327,14 +400,22 @@ export function UserProfileDropdown({
                           {user.name.charAt(0).toUpperCase()}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p
-                            className={cn(
-                              'truncate text-sm font-semibold',
-                              isActive ? 'text-blue-950' : 'text-slate-900'
+                          <div className="flex items-center gap-1.5">
+                            <p
+                              className={cn(
+                                'truncate text-sm font-semibold',
+                                isActive ? 'text-blue-950' : 'text-slate-900'
+                              )}
+                            >
+                              {user.name}
+                            </p>
+                            {hasCustomToken && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                <KeyRound className="h-2.5 w-2.5" />
+                                Custom token
+                              </span>
                             )}
-                          >
-                            {user.name}
-                          </p>
+                          </div>
                           <p className="truncate text-[11px] text-slate-500">
                             {subtitle}
                           </p>
