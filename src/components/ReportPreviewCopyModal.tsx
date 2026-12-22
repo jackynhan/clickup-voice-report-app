@@ -21,6 +21,10 @@ import { cn } from '@/lib/cn';
 import { formatServiceReport } from '@/services/reportFormatter';
 import type { PhotoAttachment, ServiceReport } from '@/types';
 
+export interface PostToClickUpResultMeta {
+  hasAttachmentFailures: boolean;
+}
+
 interface ReportPreviewCopyModalProps {
   open: boolean;
   report: ServiceReport | null;
@@ -28,7 +32,10 @@ interface ReportPreviewCopyModalProps {
   autoSaveOnCopy?: boolean;
   onClose: () => void;
   onSaveReport?: (report: ServiceReport) => Promise<void>;
-  onPostedToClickUp?: (updatedReport: ServiceReport) => Promise<void> | void;
+  onPostedToClickUp?: (
+    updatedReport: ServiceReport,
+    meta: PostToClickUpResultMeta
+  ) => Promise<void> | void;
 }
 
 type PreviewTab = 'rendered' | 'markdown' | 'plaintext';
@@ -455,7 +462,9 @@ export function ReportPreviewCopyModal({
       setSavedConfirmed(true);
 
       if (onPostedToClickUp) {
-        await onPostedToClickUp(updatedReport);
+        await onPostedToClickUp(updatedReport, {
+          hasAttachmentFailures: uploadFailures.length > 0,
+        });
       } else if (onSaveReport) {
         await triggerSave(updatedReport);
       }
@@ -493,7 +502,10 @@ export function ReportPreviewCopyModal({
           updatedAt: report.updatedAt,
         };
         if (onPostedToClickUp) {
-          await onPostedToClickUp(updatedReport);
+          await onPostedToClickUp(updatedReport, {
+            hasAttachmentFailures:
+              failedAttachments.length > 0 || pendingAttachments.length > 0,
+          });
         } else if (onSaveReport) {
           await triggerSave(updatedReport);
         }
@@ -543,7 +555,9 @@ export function ReportPreviewCopyModal({
           updatedAt: report.updatedAt,
         };
         if (onPostedToClickUp) {
-          await onPostedToClickUp(updatedReport);
+          await onPostedToClickUp(updatedReport, {
+            hasAttachmentFailures: failures.length > 0,
+          });
         } else if (onSaveReport) {
           await triggerSave(updatedReport);
         }

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUpDown,
   Building2,
   Calendar,
   CheckCircle2,
@@ -22,6 +23,11 @@ import {
 import { cn } from '@/lib/cn';
 import type { ClickUpTask, TaskPriority } from '@/types';
 
+export interface PostedTaskIndicator {
+  postedAt: string;
+  updatedStatus?: string;
+}
+
 interface AssignedTasksPanelProps {
   tasks: ClickUpTask[];
   source: 'clickup' | 'mock' | 'unconfigured';
@@ -32,6 +38,7 @@ interface AssignedTasksPanelProps {
   loading: boolean;
   error: string | null;
   selectedTaskId: string | null;
+  postedTasksById?: Record<string, PostedTaskIndicator>;
   onToggleIncludeClosed: (next: boolean) => void;
   onRefresh: () => void;
   onSelectTask: (task: ClickUpTask) => void;
@@ -39,6 +46,7 @@ interface AssignedTasksPanelProps {
 }
 
 type FilterDimension = 'list' | 'status' | 'tag';
+type TaskSortOrder = 'newest' | 'oldest' | 'due_date';
 
 interface CategoryChip {
   value: string;
@@ -67,11 +75,37 @@ const PRIORITY_STYLES: Record<TaskPriority, { label: string; className: string }
   },
 };
 
+function parseTaskTimestamp(
+  raw: string | number | null | undefined
+): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    return raw < 1e11 ? raw * 1000 : raw;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num <= 0) return null;
+    return num < 1e11 ? num * 1000 : num;
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function getTaskActivityTimestamp(task: ClickUpTask): number | null {
+  return (
+    parseTaskTimestamp(task.dateUpdated) ??
+    parseTaskTimestamp(task.dateCreated) ??
+    parseTaskTimestamp(task.dueDate)
+  );
+}
+
 function formatDueDate(iso: string | null): string {
-  if (!iso) return 'No due date';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return 'No due date';
-  return date.toLocaleDateString('en-CA', {
+  const ts = parseTaskTimestamp(iso);
+  if (ts === null) return 'No due date';
+  return new Date(ts).toLocaleDateString('en-CA', {
     month: 'short',
     day: 'numeric',
     weekday: 'short',
@@ -80,6 +114,29 @@ function formatDueDate(iso: string | null): string {
 
 function capitalizeLabel(value: string): string {
   return value.replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function getStatusBadgeStyle(status: string): {
+  label: string;
+  className: string;
+} {
+  const norm = status.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (norm === 'to bill') {
+    return {
+      label: 'TO BILL',
+      className: 'border border-emerald-200 bg-emerald-50 text-emerald-800 font-bold',
+    };
+  }
+  if (norm === 'follow up required') {
+    return {
+      label: 'FOLLOW UP REQUIRED',
+      className: 'border border-amber-200 bg-amber-50 text-amber-900 font-bold',
+    };
+  }
+  return {
+    label: status,
+    className: 'bg-blue-50 text-blue-800 font-medium capitalize',
+  };
 }
 
 function getTaskCategoriesForDimension(
@@ -120,6 +177,7 @@ export function AssignedTasksPanel({
   loading,
   error,
   selectedTaskId,
+  postedTasksById = {},
   onToggleIncludeClosed,
   onRefresh,
   onSelectTask,
@@ -130,6 +188,7 @@ export function AssignedTasksPanel({
     useState<FilterDimension>('list');
   const [selectedCategory, setSelectedCategory] =
     useState<string>(ALL_CATEGORY);
+  const [sortOrder, setSortOrder] = useState<TaskSortOrder>('newest');
 
   // Build dynamic category chips for the active filter dimension
   const categoryChips = useMemo<CategoryChip[]>(() => {
@@ -181,7 +240,7 @@ export function AssignedTasksPanel({
   const filteredTasks = useMemo(() => {
     const q = search.trim().toLowerCase();
 
-    return tasks.filter((task) => {
+    const matched = tasks.filter((task) => {
       if (selectedCategory !== ALL_CATEGORY) {
         const taskCats = getTaskCategoriesForDimension(
           task,
@@ -212,7 +271,33 @@ export function AssignedTasksPanel({
         .toLowerCase();
       return text.includes(q);
     });
-  }, [tasks, search, filterDimension, selectedCategory]);
+
+    // Safe date sorting: tasks missing a valid timestamp always sort cleanly to the bottom
+    return [...matched].sort((a, b) => {
+      if (sortOrder === 'due_date') {
+        const aDue = parseTaskTimestamp(a.dueDate);
+        const bDue = parseTaskTimestamp(b.dueDate);
+        if (aDue === null && bDue === null) {
+          const aAct = getTaskActivityTimestamp(a) ?? 0;
+          const bAct = getTaskActivityTimestamp(b) ?? 0;
+          return bAct - aAct;
+        }
+        if (aDue === null) return 1;
+        if (bDue === null) return -1;
+        if (aDue !== bDue) return aDue - bDue;
+        return a.name.localeCompare(b.name);
+      }
+
+      const aTime = getTaskActivityTimestamp(a);
+      const bTime = getTaskActivityTimestamp(b);
+      if (aTime === null && bTime === null) {
+        return a.name.localeCompare(b.name);
+      }
+      if (aTime === null) return 1;
+      if (bTime === null) return -1;
+      return sortOrder === 'newest' ? bTime - aTime : aTime - bTime;
+    });
+  }, [tasks, search, filterDimension, selectedCategory, sortOrder]);
 
   const isFiltered =
     selectedCategory !== ALL_CATEGORY || search.trim().length > 0;
@@ -225,7 +310,7 @@ export function AssignedTasksPanel({
   const sourceBadge =
     source === 'clickup'
       ? {
-          label: 'Read-Only Live',
+          label: 'Live ClickUp Sync',
           className: 'border-emerald-200 bg-emerald-50 text-emerald-700',
         }
       : source === 'unconfigured'
@@ -374,6 +459,23 @@ export function AssignedTasksPanel({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-medium text-slate-700">
+                  <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <span className="sr-only">Sort tasks by date</span>
+                  <select
+                    id="select-task-sort"
+                    value={sortOrder}
+                    onChange={(e) =>
+                      setSortOrder(e.target.value as TaskSortOrder)
+                    }
+                    className="bg-transparent pr-1 text-xs font-semibold text-slate-800 focus:outline-none"
+                  >
+                    <option value="newest">Newest First</option>
+                    <option value="oldest">Oldest First</option>
+                    <option value="due_date">Due Date</option>
+                  </select>
+                </label>
+
                 <label className="inline-flex min-h-[30px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100">
                   <input
                     id="toggle-include-closed"
@@ -516,6 +618,8 @@ export function AssignedTasksPanel({
             const priorityMeta = task.priority
               ? PRIORITY_STYLES[task.priority]
               : null;
+            const postedMeta = postedTasksById[task.id];
+            const statusMeta = getStatusBadgeStyle(task.status);
 
             return (
               <article
@@ -534,9 +638,23 @@ export function AssignedTasksPanel({
                         {task.customId}
                       </span>
                     )}
-                    <span className="rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium capitalize text-blue-800">
-                      {task.status}
+                    <span
+                      className={cn(
+                        'rounded-md px-2 py-0.5 text-xs',
+                        statusMeta.className
+                      )}
+                    >
+                      {statusMeta.label}
                     </span>
+                    {postedMeta && (
+                      <span
+                        title={`Report posted on ${new Date(postedMeta.postedAt).toLocaleString()}`}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 text-[11px] font-semibold text-emerald-700"
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        Posted
+                      </span>
+                    )}
                     {priorityMeta && (
                       <span
                         className={cn(

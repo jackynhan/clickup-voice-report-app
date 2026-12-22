@@ -11,7 +11,10 @@ import {
   Save,
   Sparkles,
 } from 'lucide-react';
-import { AssignedTasksPanel } from '@/components/AssignedTasksPanel';
+import {
+  AssignedTasksPanel,
+  type PostedTaskIndicator,
+} from '@/components/AssignedTasksPanel';
 import { FollowUpForm } from '@/components/FollowUpForm';
 import { InputConfirmationCard } from '@/components/InputConfirmationCard';
 import { PhotoPreviewGrid } from '@/components/PhotoPreviewGrid';
@@ -24,6 +27,7 @@ import { useAssignedClickUpTasks } from '@/hooks/useAssignedClickUpTasks';
 import { useServiceHistory } from '@/hooks/useServiceHistory';
 import { cn } from '@/lib/cn';
 import {
+  clearDraftFromSession,
   loadDraftFromSession,
   saveDraftToSession,
 } from '@/services/historyStorageService';
@@ -621,6 +625,25 @@ export default function HomePage() {
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [users, historyState.technicians]);
 
+  const postedTasksById = useMemo<Record<string, PostedTaskIndicator>>(() => {
+    const map: Record<string, PostedTaskIndicator> = {};
+    for (const saved of historyState.reports) {
+      if (!saved.taskId || !saved.postedToClickUpAt) continue;
+      const existing = map[saved.taskId];
+      if (
+        !existing ||
+        new Date(saved.postedToClickUpAt).getTime() >
+          new Date(existing.postedAt).getTime()
+      ) {
+        map[saved.taskId] = {
+          postedAt: saved.postedToClickUpAt,
+          updatedStatus: saved.clickUpStatusUpdatedTo,
+        };
+      }
+    }
+    return map;
+  }, [historyState.reports]);
+
   const hasDraftContent = Boolean(
     report.taskTitle.trim() ||
       report.rawTranscript?.trim() ||
@@ -751,6 +774,7 @@ export default function HomePage() {
             loading={tasksState.loading}
             error={tasksState.error}
             selectedTaskId={report.taskId}
+            postedTasksById={postedTasksById}
             onToggleIncludeClosed={setIncludeClosedTasks}
             onRefresh={() => void tasksState.refresh()}
             onSelectTask={handleSelectTask}
@@ -763,6 +787,7 @@ export default function HomePage() {
             <InputConfirmationCard report={report} onChange={updateReport} />
 
             <VoiceMarkdownEditor
+              key={report.id}
               rawTranscript={report.rawTranscript || ''}
               summaryNotesMarkdown={report.summaryNotesMarkdown}
               structuredDraft={report.structuredDraft}
@@ -937,16 +962,40 @@ export default function HomePage() {
         autoSaveOnCopy={modalAutoSave}
         onClose={() => setPreviewModalReport(null)}
         onSaveReport={handleSaveCurrentReport}
-        onPostedToClickUp={async (updatedReport) => {
+        onPostedToClickUp={async (updatedReport, meta) => {
           const saved = await historyState.saveToHistory(updatedReport);
-          if (saved.id === report.id) {
-            setReport(saved);
-          }
           setPreviewModalReport(saved);
+
+          if (saved.taskId && saved.clickUpStatusUpdatedTo) {
+            tasksState.applyLocalTaskStatus(
+              saved.taskId,
+              saved.clickUpStatusUpdatedTo
+            );
+            void tasksState.refresh({ silent: true });
+          }
+
+          if (saved.id === report.id) {
+            if (meta.hasAttachmentFailures) {
+              // Partial failure: keep editor fields & attachments intact so failed uploads can be retried
+              setReport(saved);
+            } else {
+              // Full success: clear/reset the Report Editor while preserving user profile, token, and Service History
+              clearDraftFromSession();
+              setReport(
+                createEmptyReport(
+                  undefined,
+                  activeUser.name,
+                  report.speechLang || DEFAULT_LANG
+                )
+              );
+            }
+          }
+
           if (saved.clickUpStatusUpdatedTo) {
-            void tasksState.refresh();
             showToast(
-              `Posted to ClickUp & status updated to ${saved.clickUpStatusUpdatedTo.toUpperCase()}`
+              meta.hasAttachmentFailures
+                ? `Posted to ClickUp (${saved.clickUpStatusUpdatedTo.toUpperCase()}) — retry failed photos`
+                : `Posted to ClickUp & status updated to ${saved.clickUpStatusUpdatedTo.toUpperCase()}`
             );
           } else {
             showToast('Posted to ClickUp Task Activity');

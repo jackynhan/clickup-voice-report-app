@@ -36,6 +36,7 @@ interface ClickUpRawTask {
   list?: { name?: string };
   assignees?: ClickUpRawAssignee[];
   due_date?: string | null;
+  date_created?: string | null;
   date_updated?: string | null;
   url?: string;
   tags?: Array<{ name?: string }>;
@@ -61,6 +62,9 @@ function buildDemoTasksForUser(technicianName: string): ClickUpTask[] {
     d.setDate(d.getDate() + days);
     return d.toISOString();
   };
+  const hoursAgo = (hours: number): string => {
+    return new Date(now.getTime() - hours * 60 * 60 * 1000).toISOString();
+  };
 
   const label = technicianName.trim() || 'Jacky';
 
@@ -82,6 +86,8 @@ function buildDemoTasksForUser(technicianName: string): ClickUpTask[] {
       siteLocation: '100 King St W, Suite 1800, Toronto, ON M5X 1A9',
       assignees: [label],
       dueDate: addDays(0),
+      dateCreated: hoursAgo(6),
+      dateUpdated: hoursAgo(1),
       url: 'https://app.clickup.com',
       tags: ['Service Call', 'Urgent', 'Q-SYS'],
       isMock: true,
@@ -103,6 +109,8 @@ function buildDemoTasksForUser(technicianName: string): ClickUpTask[] {
       siteLocation: '1 Harbour Square, 3/F Ballroom, Toronto, ON M5J 1A6',
       assignees: [label],
       dueDate: addDays(1),
+      dateCreated: hoursAgo(24),
+      dateUpdated: hoursAgo(4),
       url: 'https://app.clickup.com',
       tags: ['Service Call', 'Quote', 'Shure-RF'],
       isMock: true,
@@ -124,6 +132,8 @@ function buildDemoTasksForUser(technicianName: string): ClickUpTask[] {
       siteLocation: '181 Bay St, Suite 2400, Toronto, ON M5J 2T3',
       assignees: [label],
       dueDate: addDays(2),
+      dateCreated: hoursAgo(72),
+      dateUpdated: hoursAgo(18),
       url: 'https://app.clickup.com',
       tags: ['Follow-Up', 'Crestron', 'PTZ'],
       isMock: true,
@@ -145,6 +155,8 @@ function buildDemoTasksForUser(technicianName: string): ClickUpTask[] {
       siteLocation: '220 Yonge St, Ground Floor Showroom, Toronto, ON M5B 2H1',
       assignees: [label],
       dueDate: addDays(0),
+      dateCreated: hoursAgo(48),
+      dateUpdated: hoursAgo(3),
       url: 'https://app.clickup.com',
       tags: ['Installation', 'LED-Wall', 'Novastar'],
       isMock: true,
@@ -166,6 +178,8 @@ function buildDemoTasksForUser(technicianName: string): ClickUpTask[] {
       siteLocation: '150 Bloor St W, 9/F Townhall, Toronto, ON M5S 2X9',
       assignees: [label],
       dueDate: addDays(4),
+      dateCreated: hoursAgo(120),
+      dateUpdated: hoursAgo(36),
       url: 'https://app.clickup.com',
       tags: ['Quote', 'Dante', 'Site-Survey'],
       isMock: true,
@@ -187,6 +201,8 @@ function buildDemoTasksForUser(technicianName: string): ClickUpTask[] {
       siteLocation: '100 King St W, Suite 2200, Toronto, ON M5X 1A9',
       assignees: [label],
       dueDate: addDays(3),
+      dateCreated: hoursAgo(96),
+      dateUpdated: hoursAgo(12),
       url: 'https://app.clickup.com',
       tags: ['Follow-Up', 'Service Call', 'Biamp'],
       isMock: true,
@@ -241,6 +257,29 @@ function extractCustomFieldValue(
   return undefined;
 }
 
+function parseClickUpDateToIso(
+  rawValue: string | number | null | undefined
+): string | null {
+  if (rawValue === null || rawValue === undefined) return null;
+  if (typeof rawValue === 'number') {
+    if (!Number.isFinite(rawValue) || rawValue <= 0) return null;
+    const ms = rawValue < 1e11 ? rawValue * 1000 : rawValue;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  const trimmed = rawValue.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num <= 0) return null;
+    const ms = num < 1e11 ? num * 1000 : num;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  const d = new Date(trimmed);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 function mapRawTask(raw: ClickUpRawTask): ClickUpTask {
   const folderName =
     raw.folder?.name && raw.folder.name !== 'hidden'
@@ -265,10 +304,9 @@ function mapRawTask(raw: ClickUpRawTask): ClickUpTask {
     'room',
   ]);
 
-  const dueDate =
-    raw.due_date && !Number.isNaN(Number(raw.due_date))
-      ? new Date(Number(raw.due_date)).toISOString()
-      : null;
+  const dueDate = parseClickUpDateToIso(raw.due_date);
+  const dateCreated = parseClickUpDateToIso(raw.date_created);
+  const dateUpdated = parseClickUpDateToIso(raw.date_updated);
 
   return {
     id: raw.id,
@@ -288,6 +326,8 @@ function mapRawTask(raw: ClickUpRawTask): ClickUpTask {
       .map((a) => a.username ?? a.email ?? '')
       .filter(Boolean),
     dueDate,
+    dateCreated,
+    dateUpdated,
     url: raw.url,
     tags: (raw.tags ?? []).map((t) => t.name ?? '').filter(Boolean),
     isMock: false,

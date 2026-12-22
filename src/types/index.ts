@@ -16,6 +16,8 @@ export interface ClickUpTask {
   siteLocation?: string;
   assignees: string[];
   dueDate: string | null;
+  dateCreated?: string | null;
+  dateUpdated?: string | null;
   url?: string;
   tags: string[];
   isMock?: boolean;
