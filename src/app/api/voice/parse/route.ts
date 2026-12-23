@@ -16,13 +16,12 @@ export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 export const maxDuration = 60;
 
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 const GEMINI_FALLBACK_MODELS = [
-  'gemini-2.5-flash',
   'gemini-flash-latest',
   'gemini-flash-lite-latest',
-  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
 ];
+const TRANSIENT_RETRY_DELAYS_MS = [800, 1600];
 
 const SYSTEM_PROMPT = `You are a senior AV & ELV field service documentation specialist.
 A field technician will give you a single "whole story" voice dictation or raw text note covering their entire site visit from start to finish.
@@ -858,12 +857,24 @@ function extractJsonObject(text: string): Record<string, unknown> {
   return JSON.parse(stripped) as Record<string, unknown>;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function getGeminiModelCandidates(): string[] {
   const envModel = process.env.GEMINI_MODEL?.trim().replace(/^models\//i, '');
-  const list = [envModel || DEFAULT_GEMINI_MODEL, ...GEMINI_FALLBACK_MODELS];
+  const list = [
+    ...(envModel ? [envModel] : []),
+    ...GEMINI_FALLBACK_MODELS,
+  ];
+  const seen = new Set<string>();
   const unique: string[] = [];
   for (const m of list) {
-    if (m && !unique.includes(m)) unique.push(m);
+    const key = m.toLowerCase();
+    if (m && !seen.has(key)) {
+      seen.add(key);
+      unique.push(m);
+    }
   }
   return unique;
 }
@@ -894,7 +905,7 @@ async function callGeminiOnce(
       contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
       generationConfig,
     }),
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(12000),
   });
 }
 
@@ -906,73 +917,106 @@ async function parseWithGemini(
 ): Promise<VoiceParseResponse> {
   const candidates = getGeminiModelCandidates();
   const attemptErrors: string[] = [];
+  const maxAttempts = 1 + TRANSIENT_RETRY_DELAYS_MS.length;
 
   for (const model of candidates) {
     const isGemini25 = /^gemini-2\.5-/i.test(model);
+    let finalModelError: string | null = null;
 
-    let response: Response;
-    try {
-      response = await callGeminiOnce(apiKey, model, userPrompt, isGemini25);
-
-      // If a model rejects thinkingConfig with HTTP 400, retry once without it
-      if (response.status === 400 && isGemini25) {
-        response = await callGeminiOnce(apiKey, model, userPrompt, false);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'network/timeout error';
-      console.error(`[Gemini] model=${model} request failed: ${msg}`);
-      attemptErrors.push(`${model}: ${msg}`);
-      continue;
-    }
-
-    if (!response.ok) {
-      let googleMessage = '';
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      let response: Response;
       try {
-        const errPayload = (await response.json()) as {
-          error?: { message?: string; status?: string };
-        };
-        googleMessage = errPayload.error?.message || '';
-      } catch {
-        googleMessage = (await response.text().catch(() => '')).slice(0, 200);
+        response = await callGeminiOnce(apiKey, model, userPrompt, isGemini25);
+
+        // If a model rejects thinkingConfig with HTTP 400, retry once without it
+        if (response.status === 400 && isGemini25) {
+          response = await callGeminiOnce(apiKey, model, userPrompt, false);
+        }
+      } catch (err) {
+        const isTimeout =
+          err instanceof Error &&
+          (err.name === 'TimeoutError' || /timed?\s*out/i.test(err.message));
+        const rawMsg =
+          err instanceof Error ? err.message : 'network/timeout error';
+        console.error(
+          `[Gemini] model=${model} attempt=${attempt + 1}/${maxAttempts} request failed: ${rawMsg}`
+        );
+        finalModelError = `${model}: ${isTimeout ? 'timeout' : 'network error'}`;
+        break;
       }
 
-      // Log HTTP status + model + Google error message (never log GEMINI_API_KEY)
-      console.error(
-        `[Gemini] model=${model} HTTP ${response.status}${googleMessage ? `: ${googleMessage}` : ''}`
+      if (!response.ok) {
+        let googleMessage = '';
+        try {
+          const errPayload = (await response.json()) as {
+            error?: { message?: string; status?: string };
+          };
+          googleMessage = errPayload.error?.message || '';
+        } catch {
+          googleMessage = (await response.text().catch(() => '')).slice(0, 200);
+        }
+
+        // Log HTTP status + model + Google error message (never log GEMINI_API_KEY)
+        console.error(
+          `[Gemini] model=${model} attempt=${attempt + 1}/${maxAttempts} HTTP ${response.status}${googleMessage ? `: ${googleMessage}` : ''}`
+        );
+
+        const conciseError = `${model}: HTTP ${response.status}`;
+
+        // 404: model unavailable — skip immediately without retrying
+        if (response.status === 404) {
+          finalModelError = conciseError;
+          break;
+        }
+
+        // 503 (high demand) or 429 (rate limit): retry same model up to 2 times with short backoff
+        if (response.status === 503 || response.status === 429) {
+          finalModelError = conciseError;
+          const retryDelayMs = TRANSIENT_RETRY_DELAYS_MS[attempt];
+          if (retryDelayMs !== undefined) {
+            await sleep(retryDelayMs);
+            continue;
+          }
+          break;
+        }
+
+        // Other 5xx: fail over directly to the next model
+        if (response.status >= 500) {
+          finalModelError = conciseError;
+          break;
+        }
+
+        // Non-retriable client error (e.g., 400/401/403)
+        throw new Error(conciseError);
+      }
+
+      const data = (await response.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string }> };
+        }>;
+      };
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) {
+        console.error(
+          `[Gemini] model=${model} attempt=${attempt + 1}/${maxAttempts} returned empty response`
+        );
+        finalModelError = `${model}: empty response`;
+        break;
+      }
+
+      const parsed = extractJsonObject(text);
+      return sanitizeParsedPayload(
+        parsed,
+        'gemini',
+        transcript,
+        model,
+        siteLocation
       );
-      const summary = `${model}: HTTP ${response.status}${googleMessage ? ` (${googleMessage.slice(0, 100)})` : ''}`;
-      attemptErrors.push(summary);
-
-      // Fail over to the next candidate on 404 (retired), 429 (quota), or 5xx (transient overload)
-      if (
-        response.status === 404 ||
-        response.status === 429 ||
-        response.status >= 500
-      ) {
-        continue;
-      }
-      throw new Error(summary);
     }
 
-    const data = (await response.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!text) {
-      attemptErrors.push(`${model}: empty response`);
-      continue;
+    if (finalModelError) {
+      attemptErrors.push(finalModelError);
     }
-
-    const parsed = extractJsonObject(text);
-    return sanitizeParsedPayload(
-      parsed,
-      'gemini',
-      transcript,
-      model,
-      siteLocation
-    );
   }
 
   throw new Error(attemptErrors.join(' | ') || 'All Gemini models failed');
