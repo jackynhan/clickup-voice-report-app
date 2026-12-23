@@ -7,7 +7,6 @@ import {
 import type {
   FollowUpType,
   ParsedFollowUpItem,
-  ParsedQuoteItem,
   VoiceParseRequest,
   VoiceParseResponse,
 } from '@/types';
@@ -54,13 +53,6 @@ Return STRICT JSON ONLY (no markdown code fences) matching this exact schema:
       "notes": "Context, reason, pending part, or diagram/schematic needed"
     }
   ],
-  "quoteItems": [
-    {
-      "item": "Recommended equipment, replacement part, or system upgrade",
-      "qty": 1,
-      "notes": "Engineering note for quoting/sales review (no commercial pricing)"
-    }
-  ],
   "suggestedDurationMinutes": number | null
 }
 
@@ -70,10 +62,10 @@ Strict Rules:
 3. Keep findings and actionsTaken clean, non-redundant bullet strings. Prefix each action in actionsTaken with a short category like "DSP / Audio: ..." or "Cabling & Terminations: ...".
 4. Do NOT put testing/handover inside actionsTaken—put all testing verification and client handover details in testingAndHandover.
 5. Classify EVERY follow-up action in followUpItems into exactly one of two types:
-   - "sales_upgrade": Use when the client requests a system upgrade, expansion, new equipment quote, or the technician recommends replacing/upgrading aging or faulty equipment (routes to the ClickUp "sale V2" sales intake list).
+   - "sales_upgrade": Use when the client requests a system upgrade, expansion, new equipment quote, or the technician recommends replacing/upgrading aging or faulty equipment (routes to ClickUp Sales V2 / Pipeline INTAKE).
    - "return_visit": Use when a technician must return on site because the wrong equipment was delivered/on site, ordered hardware has not arrived yet, RMA/warranty replacement parts are pending, or further on-site service/commissioning work is required (posts as a separate return-visit comment and sets task status to FOLLOW UP REQUIRED).
    Return [] if the job is fully complete with no follow-ups.
-6. Put ANY recommended future hardware replacements, cabling additions, or upgrade proposals for quoting into BOTH quoteItems AND followUpItems (with type: "sales_upgrade"). NEVER put recommended future upgrades or pending replacements into equipmentSummary. Return [] if none were mentioned.
+6. Put ANY recommended future hardware replacements, cabling additions, system upgrade proposals, or quoting opportunities directly into followUpItems with type: "sales_upgrade". NEVER put recommended future upgrades or pending replacements into equipmentSummary. Return [] if none were mentioned.
 7. Strict equipmentSummary billing rule:
    - Include ONLY hardware, parts, cables, or consumables physically supplied, installed, or consumed by the technician during THIS visit (items that incur an extra billable hardware/material charge for the client).
    - NEVER prepend or include the site street address or location prefix in equipmentSummary items (location is already shown in the report header).
@@ -500,7 +492,6 @@ function runLocalHeuristicParser(
   const actionsTaken: string[] = [];
   const testingParts: string[] = [];
   const followUpItems: ParsedFollowUpItem[] = [];
-  const quoteItems: ParsedQuoteItem[] = [];
 
   const arrivalRegex =
     /(?:on arrival|arrived|upon arrival|client reported|reported that)/i;
@@ -549,19 +540,6 @@ function runLocalHeuristicParser(
         type: classifyFollowUpType(cleanSeg),
         assignee: extractColleagueAssignee(cleanSeg),
         notes: cleanSeg.length > 90 ? cleanSeg : '',
-      });
-    }
-
-    if (isSalesSeg) {
-      const qtyMatch =
-        /(\d+)\s*(?:pcs|units?|sets?|m\b|replacement\b|shure\b)/i.exec(
-          cleanSeg
-        );
-      const qty = qtyMatch && Number(qtyMatch[1]) > 0 ? Number(qtyMatch[1]) : 1;
-      quoteItems.push({
-        item: cleanSeg.length > 64 ? `${cleanSeg.slice(0, 61)}...` : cleanSeg,
-        qty,
-        notes: cleanSeg,
       });
     }
 
@@ -633,7 +611,6 @@ function runLocalHeuristicParser(
     actionsTaken,
     testingAndHandover,
     followUpItems: followUpItems.slice(0, 6),
-    quoteItems: quoteItems.slice(0, 6),
     formattedMarkdown,
     suggestedDurationMinutes:
       parseDurationHeuristic(cleaned) ?? computedDurationFromTimes,
@@ -733,32 +710,6 @@ function parseFollowUpsArray(value: unknown): ParsedFollowUpItem[] {
   return out;
 }
 
-function parseQuoteItemsArray(value: unknown): ParsedQuoteItem[] {
-  if (!Array.isArray(value)) return [];
-  const out: ParsedQuoteItem[] = [];
-  for (const entry of value) {
-    if (typeof entry !== 'object' || entry === null) continue;
-    const obj = entry as Record<string, unknown>;
-    const rawName =
-      typeof obj.item === 'string'
-        ? obj.item.trim()
-        : typeof obj.equipmentName === 'string'
-          ? obj.equipmentName.trim()
-          : '';
-    if (!rawName) continue;
-    const rawQty = Number(obj.qty ?? obj.quantity ?? 1);
-    const qty = Number.isFinite(rawQty) && rawQty > 0 ? Math.round(rawQty) : 1;
-    const notes =
-      typeof obj.notes === 'string'
-        ? obj.notes.trim()
-        : typeof obj.engineeringNotes === 'string'
-          ? obj.engineeringNotes.trim()
-          : '';
-    out.push({ item: rawName, qty, notes });
-  }
-  return out;
-}
-
 function sanitizeParsedPayload(
   raw: Record<string, unknown>,
   provider: 'gemini' | 'openai',
@@ -805,9 +756,6 @@ function sanitizeParsedPayload(
   const followUpItems = parseFollowUpsArray(
     raw.followUpItems ?? raw.suggestedFollowUps
   );
-  const quoteItems = parseQuoteItemsArray(
-    raw.quoteItems ?? raw.suggestedQuoteItems
-  );
 
   const safeFindings =
     mergedFindings.length > 0 ? mergedFindings : [fallbackTranscript];
@@ -842,7 +790,6 @@ function sanitizeParsedPayload(
     actionsTaken,
     testingAndHandover,
     followUpItems,
-    quoteItems,
     formattedMarkdown,
     suggestedDurationMinutes: parsedDuration ?? computedFromTimes,
   };

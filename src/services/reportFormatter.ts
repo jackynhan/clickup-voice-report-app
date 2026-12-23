@@ -275,8 +275,6 @@ export function createEmptyReport(
     speechLang: defaultSpeechLang,
     photos: [],
     followUps: [],
-    quoteItems: [],
-    quoteHandoffSummary: '',
     createdAt: isoNow,
     updatedAt: isoNow,
   };
@@ -862,17 +860,10 @@ export function formatServiceReport(
       return `${donePrefix}${typePrefix}${f.title.trim()}${metaSuffix}${notesSuffix}${diagramSuffix}`;
     });
 
-  const quoteSummaryFollowUp = report.quoteHandoffSummary.trim()
-    ? [`Quote / Sales Handoff: ${report.quoteHandoffSummary.trim()}`]
-    : [];
-
   // Only fall back to markdown follow-up bullets if the structured form has none
-  const allFollowUps = dedupeStrings([
-    ...(followUpFromForm.length > 0
-      ? followUpFromForm
-      : parsed.followUpBullets),
-    ...quoteSummaryFollowUp,
-  ]);
+  const allFollowUps = dedupeStrings(
+    followUpFromForm.length > 0 ? followUpFromForm : parsed.followUpBullets
+  );
 
   if (allFollowUps.length > 0) {
     blocks.push(

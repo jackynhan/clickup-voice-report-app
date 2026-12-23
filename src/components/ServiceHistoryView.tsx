@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import {
-  Briefcase,
   Building2,
   Calendar,
   Camera,
@@ -331,10 +330,6 @@ export function ServiceHistoryView({
                   <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1">
                     <CheckSquare className="h-3 w-3 text-slate-600" />
                     {report.followUps.length} Follow-Ups
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1">
-                    <Briefcase className="h-3 w-3 text-amber-700" />
-                    {report.quoteItems.length} Quote Items
                   </span>
                 </div>
 

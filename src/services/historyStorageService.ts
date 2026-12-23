@@ -118,11 +118,7 @@ function applyHistoryFilter(
         report.siteLocation,
         report.technicianName,
         report.summaryNotesMarkdown,
-        report.quoteHandoffSummary,
         ...report.followUps.map((f) => `${f.title} ${f.assignee} ${f.notes}`),
-        ...report.quoteItems.map(
-          (q) => `${q.equipmentName} ${q.modelOrSku} ${q.engineeringNotes}`
-        ),
         ...report.photos.map((p) => `${p.caption} ${p.label ?? ''} ${p.fileName}`),
       ]
         .filter(Boolean)
@@ -287,9 +283,7 @@ export function hasMeaningfulDraftContent(
       report.structuredDraft?.actionsTaken.some((a) => a.trim()) ||
       report.structuredDraft?.testingAndHandover.trim() ||
       report.photos.length > 0 ||
-      report.followUps.some((f) => f.title.trim() || f.notes.trim()) ||
-      report.quoteItems.some((q) => q.equipmentName.trim() || q.engineeringNotes.trim()) ||
-      report.quoteHandoffSummary.trim()
+      report.followUps.some((f) => f.title.trim() || f.notes.trim())
   );
 }
 

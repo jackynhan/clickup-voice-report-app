@@ -22,7 +22,6 @@ import { FollowUpForm } from '@/components/FollowUpForm';
 import { InputConfirmationCard } from '@/components/InputConfirmationCard';
 import { OfflineStatusBanner } from '@/components/OfflineStatusBanner';
 import { PhotoPreviewGrid } from '@/components/PhotoPreviewGrid';
-import { QuoteReviewSection } from '@/components/QuoteReviewSection';
 import { ReportPreviewCopyModal } from '@/components/ReportPreviewCopyModal';
 import { ServiceHistoryView } from '@/components/ServiceHistoryView';
 import { UserProfileDropdown } from '@/components/UserProfileDropdown';
@@ -47,7 +46,6 @@ import type {
   ClickUpTask,
   FollowUpItem,
   QueuedClickUpPost,
-  QuoteItem,
   ServiceReport,
   StructuredReportDraft,
   UserProfile,
@@ -137,10 +135,6 @@ function saveStoredActiveUserId(userId: string): void {
 
 function isAiGeneratedFollowUp(item: FollowUpItem): boolean {
   return item.source === 'ai' || item.id.startsWith('fu-ai-');
-}
-
-function isAiGeneratedQuoteItem(item: QuoteItem): boolean {
-  return item.source === 'ai' || item.id.startsWith('qt-ai-');
 }
 
 export default function HomePage() {
@@ -565,7 +559,7 @@ export default function HomePage() {
   };
 
   /**
-   * Idempotently auto-fills structured report fields, FollowUpForm, and QuoteReviewSection
+   * Idempotently auto-fills structured report fields and FollowUpForm
    * from Gemini's parsed JSON while preserving ALL manually added items and ALL uploaded
    * photos, floor plans, schematics, and existing diagram links.
    */
@@ -613,37 +607,7 @@ export default function HomePage() {
           }
         );
 
-        // Preserve manually added quote items; idempotently refresh AI-extracted quote items
-        const manualQuoteItems = prev.quoteItems.filter(
-          (item) => !isAiGeneratedQuoteItem(item)
-        );
-        const prevAiQuoteItems = prev.quoteItems.filter(isAiGeneratedQuoteItem);
-
-        const nextAiQuoteItems: QuoteItem[] = parsed.quoteItems.map(
-          (q, idx) => {
-            const matchedPrev =
-              prevAiQuoteItems.find(
-                (p) =>
-                  p.equipmentName.trim().toLowerCase() ===
-                  q.item.trim().toLowerCase()
-              ) ?? prevAiQuoteItems[idx];
-
-            return {
-              id: matchedPrev?.id ?? `qt-ai-${idx + 1}`,
-              equipmentName: q.item,
-              modelOrSku: matchedPrev?.modelOrSku ?? '',
-              quantity: q.qty,
-              unit: matchedPrev?.unit ?? 'pcs',
-              proposalType: matchedPrev?.proposalType ?? 'upgrade',
-              urgency: matchedPrev?.urgency ?? 'next_visit',
-              engineeringNotes: q.notes,
-              source: 'ai',
-            };
-          }
-        );
-
         const nextFollowUps = [...manualFollowUps, ...nextAiFollowUps];
-        const nextQuoteItems = [...manualQuoteItems, ...nextAiQuoteItems];
         const hasReturnVisitFollowUps = nextFollowUps.some(
           (f) => f.title.trim().length > 0 && f.type !== 'sales_upgrade'
         );
@@ -680,7 +644,6 @@ export default function HomePage() {
             ? { serviceStatus: 'follow_up_required' }
             : {}),
           followUps: nextFollowUps,
-          quoteItems: nextQuoteItems,
           // Explicitly preserve prev.photos (on-site photos, floor plans, schematics) untouched!
           photos: prev.photos,
           updatedAt: new Date().toISOString(),
@@ -700,7 +663,6 @@ export default function HomePage() {
         parsed.followUpItems.length > 0
           ? `${parsed.followUpItems.length} follow-up`
           : '',
-        parsed.quoteItems.length > 0 ? `${parsed.quoteItems.length} quote` : '',
       ]
         .filter(Boolean)
         .join(', ');
@@ -1004,15 +966,6 @@ export default function HomePage() {
               items={report.followUps}
               diagrams={technicalDiagrams}
               onChange={(followUps) => updateReport({ followUps })}
-            />
-
-            <QuoteReviewSection
-              items={report.quoteItems}
-              handoffSummary={report.quoteHandoffSummary}
-              onItemsChange={(quoteItems) => updateReport({ quoteItems })}
-              onSummaryChange={(quoteHandoffSummary) =>
-                updateReport({ quoteHandoffSummary })
-              }
             />
 
             {/* Bottom Editor Action Card */}

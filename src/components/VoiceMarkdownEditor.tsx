@@ -403,9 +403,6 @@ export function VoiceMarkdownEditor({
                   lastParseResult.followUpItems.length
                     ? `${lastParseResult.followUpItems.length} Follow-Up`
                     : '',
-                  lastParseResult.quoteItems.length
-                    ? `${lastParseResult.quoteItems.length} Quote`
-                    : '',
                   lastParseResult.suggestedDurationMinutes
                     ? `${lastParseResult.suggestedDurationMinutes}m`
                     : '',

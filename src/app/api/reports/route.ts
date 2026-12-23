@@ -57,8 +57,6 @@ export async function POST(request: NextRequest) {
     speechLang: report.speechLang ?? 'en-US',
     photos: Array.isArray(report.photos) ? report.photos : [],
     followUps: Array.isArray(report.followUps) ? report.followUps : [],
-    quoteItems: Array.isArray(report.quoteItems) ? report.quoteItems : [],
-    quoteHandoffSummary: report.quoteHandoffSummary ?? '',
     postedToClickUpAt: report.postedToClickUpAt,
     uploadedClickUpAttachmentIds: Array.isArray(
       report.uploadedClickUpAttachmentIds

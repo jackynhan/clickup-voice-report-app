@@ -166,8 +166,10 @@ export interface ServiceReport {
   speechLang: string;
   photos: PhotoAttachment[];
   followUps: FollowUpItem[];
-  quoteItems: QuoteItem[];
-  quoteHandoffSummary: string;
+  /** @deprecated Legacy field retained as optional for backwards compatibility with older IndexedDB records. */
+  quoteItems?: QuoteItem[];
+  /** @deprecated Legacy field retained as optional for backwards compatibility with older IndexedDB records. */
+  quoteHandoffSummary?: string;
   postedToClickUpAt?: string;
   uploadedClickUpAttachmentIds?: string[];
   clickUpStatusUpdatedTo?: string;
@@ -206,12 +208,6 @@ export interface ParsedFollowUpItem {
   notes: string;
 }
 
-export interface ParsedQuoteItem {
-  item: string;
-  qty: number;
-  notes: string;
-}
-
 export interface VoiceParseResponse {
   provider: 'gemini' | 'openai' | 'heuristic';
   modelUsed?: string;
@@ -223,7 +219,6 @@ export interface VoiceParseResponse {
   testingAndHandover: string;
   equipmentSummary?: string[];
   followUpItems: ParsedFollowUpItem[];
-  quoteItems: ParsedQuoteItem[];
   formattedMarkdown: string;
   suggestedDurationMinutes: number | null;
   notice?: string;
