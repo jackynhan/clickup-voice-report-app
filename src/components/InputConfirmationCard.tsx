@@ -13,6 +13,7 @@ import { cn } from '@/lib/cn';
 import {
   calculateDurationMinutes,
   formatDuration,
+  normalizeServiceStatus,
   to12HourTime,
   to24HourTime,
 } from '@/services/reportFormatter';
@@ -39,23 +40,13 @@ const SERVICE_STATUS_OPTIONS: Array<{
 }> = [
   {
     value: 'completed',
-    label: 'Completed',
+    label: 'Completed (TO BILL)',
     activeClass: 'border-emerald-600 bg-emerald-50 text-emerald-800',
   },
   {
     value: 'follow_up_required',
     label: 'Follow-Up Required',
     activeClass: 'border-amber-600 bg-amber-50 text-amber-900',
-  },
-  {
-    value: 'pending_parts',
-    label: 'Pending Parts',
-    activeClass: 'border-orange-600 bg-orange-50 text-orange-900',
-  },
-  {
-    value: 'monitoring',
-    label: 'Monitoring',
-    activeClass: 'border-blue-600 bg-blue-50 text-blue-800',
   },
 ];
 
@@ -316,9 +307,10 @@ export function InputConfirmationCard({
           <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-500">
             Service Outcome Status
           </span>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2">
             {SERVICE_STATUS_OPTIONS.map((opt) => {
-              const active = report.serviceStatus === opt.value;
+              const active =
+                normalizeServiceStatus(report.serviceStatus) === opt.value;
               return (
                 <button
                   key={opt.value}

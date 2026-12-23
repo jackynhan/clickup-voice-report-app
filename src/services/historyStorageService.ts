@@ -1,5 +1,8 @@
 import { createCompressedAttachment } from '@/lib/imageCompression';
-import { getClickUpTaskUrl } from '@/services/reportFormatter';
+import {
+  getClickUpTaskUrl,
+  normalizeServiceStatus,
+} from '@/services/reportFormatter';
 import type {
   AttachmentCategory,
   HistoryQueryFilter,
@@ -8,6 +11,15 @@ import type {
   ReportHistoryRepository,
   ServiceReport,
 } from '@/types';
+
+function normalizeStoredReport(report: ServiceReport): ServiceReport {
+  const normalizedStatus = normalizeServiceStatus(report.serviceStatus);
+  if (normalizedStatus === report.serviceStatus) return report;
+  return {
+    ...report,
+    serviceStatus: normalizedStatus,
+  };
+}
 
 const DB_NAME = 'clickup-voice-report-db';
 const DB_VERSION = 2;
@@ -167,7 +179,8 @@ class IndexedDBReportRepository implements ReportHistoryRepository {
 
   async getReportById(id: string): Promise<ServiceReport | null> {
     if (!isBrowserIndexedDBAvailable()) {
-      return memoryFallbackStore.get(id) ?? null;
+      const mem = memoryFallbackStore.get(id);
+      return mem ? normalizeStoredReport(mem) : null;
     }
 
     try {
@@ -183,16 +196,17 @@ class IndexedDBReportRepository implements ReportHistoryRepository {
         }
       );
       db.close();
-      return result;
+      return result ? normalizeStoredReport(result) : null;
     } catch {
-      return memoryFallbackStore.get(id) ?? null;
+      const mem = memoryFallbackStore.get(id);
+      return mem ? normalizeStoredReport(mem) : null;
     }
   }
 
   async listReports(filter?: HistoryQueryFilter): Promise<ServiceReport[]> {
     if (!isBrowserIndexedDBAvailable()) {
       return applyHistoryFilter(
-        Array.from(memoryFallbackStore.values()),
+        Array.from(memoryFallbackStore.values()).map(normalizeStoredReport),
         filter
       );
     }
@@ -207,10 +221,10 @@ class IndexedDBReportRepository implements ReportHistoryRepository {
           reject(req.error ?? new Error('Failed to list reports.'));
       });
       db.close();
-      return applyHistoryFilter(all, filter);
+      return applyHistoryFilter(all.map(normalizeStoredReport), filter);
     } catch {
       return applyHistoryFilter(
-        Array.from(memoryFallbackStore.values()),
+        Array.from(memoryFallbackStore.values()).map(normalizeStoredReport),
         filter
       );
     }
@@ -353,7 +367,7 @@ export async function loadActiveDraft(): Promise<{
 
       if (envelope?.report && hasMeaningfulDraftContent(envelope.report)) {
         return {
-          report: envelope.report,
+          report: normalizeStoredReport(envelope.report),
           savedAt: envelope.savedAt || envelope.report.updatedAt,
         };
       }
@@ -364,12 +378,18 @@ export async function loadActiveDraft(): Promise<{
 
   const mem = memoryDraftStore.get(ACTIVE_DRAFT_KEY);
   if (mem?.report && hasMeaningfulDraftContent(mem.report)) {
-    return { report: mem.report, savedAt: mem.savedAt };
+    return {
+      report: normalizeStoredReport(mem.report),
+      savedAt: mem.savedAt,
+    };
   }
 
   const legacy = loadDraftFromSession();
   if (legacy && hasMeaningfulDraftContent(legacy)) {
-    return { report: legacy, savedAt: legacy.updatedAt };
+    return {
+      report: normalizeStoredReport(legacy),
+      savedAt: legacy.updatedAt,
+    };
   }
 
   return null;

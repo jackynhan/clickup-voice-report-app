@@ -6,6 +6,7 @@ import type {
   ParsedFollowUpItem,
   PhotoAttachment,
   ServiceReport,
+  ServiceStatus,
   StructuredReportDraft,
 } from '@/types';
 
@@ -779,14 +780,11 @@ export function formatServiceReport(
     );
   }
 
+  const normalizedStatus = normalizeServiceStatus(report.serviceStatus);
   const defaultStatusNote =
-    report.serviceStatus === 'completed'
+    normalizedStatus === 'completed'
       ? 'Completed functional verification and system checks; confirmed operational and handed over to client.'
-      : report.serviceStatus === 'pending_parts'
-        ? 'Completed interim functional checks; system remains pending replacement hardware as noted below.'
-        : report.serviceStatus === 'monitoring'
-          ? 'Completed functional verification; system handed over under client monitoring.'
-          : 'Completed interim testing and updated client on required follow-up steps.';
+      : 'Completed interim functional checks and updated client on required follow-up steps.';
 
   if (!hasHandoverBullet) {
     actionsBullets.push(
@@ -953,12 +951,30 @@ export interface ClientReadyReportData {
   plainText: string;
 }
 
-const SERVICE_STATUS_LABELS: Record<ServiceReport['serviceStatus'], string> = {
+const SERVICE_STATUS_LABELS: Record<ServiceStatus, string> = {
   completed: 'Completed',
   follow_up_required: 'Follow-Up Required',
-  pending_parts: 'Pending Parts',
-  monitoring: 'Monitoring',
 };
+
+/**
+ * Safely normalizes any stored or incoming service status value, mapping legacy
+ * "pending_parts" / "monitoring" records cleanly to "follow_up_required".
+ */
+export function normalizeServiceStatus(
+  status: string | null | undefined
+): ServiceStatus {
+  const normalized = (status || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (
+    normalized === 'follow_up_required' ||
+    normalized === 'pending_parts' ||
+    normalized === 'monitoring' ||
+    normalized.includes('follow') ||
+    normalized.includes('pending')
+  ) {
+    return 'follow_up_required';
+  }
+  return 'completed';
+}
 
 /**
  * Extracts clean, client-ready metadata and structured sections with zero raw
@@ -1016,7 +1032,8 @@ export function extractClientReadyReportData(
     ),
     client,
     location: sanitizePlainTextLine(report.siteLocation.trim() || 'N/A'),
-    statusLabel: SERVICE_STATUS_LABELS[report.serviceStatus] ?? 'Completed',
+    statusLabel:
+      SERVICE_STATUS_LABELS[normalizeServiceStatus(report.serviceStatus)],
     sections,
     plainText: formatted.plainText,
   };

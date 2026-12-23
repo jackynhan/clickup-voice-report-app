@@ -122,11 +122,7 @@ export interface QuoteItem {
   source?: 'ai' | 'manual';
 }
 
-export type ServiceStatus =
-  | 'completed'
-  | 'follow_up_required'
-  | 'pending_parts'
-  | 'monitoring';
+export type ServiceStatus = 'completed' | 'follow_up_required';
 
 export interface StructuredReportDraft {
   findings: string[];

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   buildStrictReportBodyMarkdown,
   calculateDurationMinutes,
+  normalizeServiceStatus,
   to12HourTime,
 } from '@/services/reportFormatter';
 import type {
@@ -63,7 +64,7 @@ Strict Rules:
 4. Do NOT put testing/handover inside actionsTaken—put all testing verification and client handover details in testingAndHandover.
 5. Classify EVERY follow-up action in followUpItems into exactly one of two types:
    - "sales_upgrade": Use when the client requests a system upgrade, expansion, new equipment quote, or the technician recommends replacing/upgrading aging or faulty equipment (routes to ClickUp Sales V2 / Pipeline INTAKE).
-   - "return_visit": Use when a technician must return on site because the wrong equipment was delivered/on site, ordered hardware has not arrived yet, RMA/warranty replacement parts are pending, or further on-site service/commissioning work is required (posts as a separate return-visit comment and sets task status to FOLLOW UP REQUIRED).
+   - "return_visit": Use when a technician must return on site because the wrong equipment was delivered/on site, ordered hardware has not arrived yet, RMA/warranty replacement parts are pending, or further on-site service/commissioning/monitoring checks are required (posts as a separate return-visit comment and sets task status to FOLLOW UP REQUIRED). Never output "Pending Parts" or "Monitoring" as a report status—any pending hardware or ongoing checks belong strictly under Follow-Up Required ("return_visit").
    Return [] if the job is fully complete with no follow-ups.
 6. Put ANY recommended future hardware replacements, cabling additions, system upgrade proposals, or quoting opportunities directly into followUpItems with type: "sales_upgrade". NEVER put recommended future upgrades or pending replacements into equipmentSummary. Return [] if none were mentioned.
 7. Strict equipmentSummary billing rule:
@@ -1048,7 +1049,9 @@ export async function POST(request: NextRequest) {
     ctx?.technicianName ? `Prepared By: ${ctx.technicianName}` : '',
     ctx?.clientName ? `Client: ${ctx.clientName}` : '',
     ctx?.siteLocation ? `Location: ${ctx.siteLocation}` : '',
-    ctx?.serviceStatus ? `Current Service Status: ${ctx.serviceStatus}` : '',
+    ctx?.serviceStatus
+      ? `Current Service Status: ${normalizeServiceStatus(ctx.serviceStatus)}`
+      : '',
   ]
     .filter(Boolean)
     .join('\n');

@@ -37,6 +37,7 @@ import {
   formatReturnVisitFollowUpComment,
   getReturnVisitFollowUps,
   getSalesFollowUps,
+  normalizeServiceStatus,
 } from '@/services/reportFormatter';
 import type {
   PhotoAttachment,
@@ -214,10 +215,13 @@ export function ReportPreviewCopyModal({
   const returnVisitFollowUps = getReturnVisitFollowUps(report);
   const returnVisitCommentText = formatReturnVisitFollowUpComment(report);
 
-  // Only Return Visit / Pending Hardware follow-ups hold the service task in FOLLOW UP REQUIRED;
-  // pure Sales / Upgrade follow-ups route to "sale V2" while the completed service visit moves to TO BILL.
+  // Return Visit / Pending Hardware follow-ups or Follow-Up Required status set ClickUp to FOLLOW UP REQUIRED;
+  // completed visits (including pure Sales / Upgrade follow-ups routed to Sales V2) move to TO BILL.
   const targetClickUpStatus: 'TO BILL' | 'FOLLOW UP REQUIRED' =
-    returnVisitFollowUps.length > 0 ? 'FOLLOW UP REQUIRED' : 'TO BILL';
+    returnVisitFollowUps.length > 0 ||
+    normalizeServiceStatus(report.serviceStatus) === 'follow_up_required'
+      ? 'FOLLOW UP REQUIRED'
+      : 'TO BILL';
 
   const effectivePostedAt = localPostedAt ?? report.postedToClickUpAt ?? null;
   const effectiveReturnVisitPostedAt =

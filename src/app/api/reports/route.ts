@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { formatServiceReport } from '@/services/reportFormatter';
+import {
+  formatServiceReport,
+  normalizeServiceStatus,
+} from '@/services/reportFormatter';
 import type { ServiceReport } from '@/types';
 
 export const dynamic = 'force-dynamic';
@@ -51,7 +54,7 @@ export async function POST(request: NextRequest) {
     startTime: report.startTime ?? '',
     endTime: report.endTime ?? '',
     workDurationMinutes: Number(report.workDurationMinutes ?? 0),
-    serviceStatus: report.serviceStatus ?? 'completed',
+    serviceStatus: normalizeServiceStatus(report.serviceStatus),
     summaryNotesMarkdown: report.summaryNotesMarkdown ?? '',
     rawTranscript: report.rawTranscript,
     speechLang: report.speechLang ?? 'en-US',

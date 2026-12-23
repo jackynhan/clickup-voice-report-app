@@ -16,7 +16,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
-import { formatDuration, getClickUpTaskUrl } from '@/services/reportFormatter';
+import {
+  formatDuration,
+  getClickUpTaskUrl,
+  normalizeServiceStatus,
+} from '@/services/reportFormatter';
 import type { HistoryQueryFilter, ServiceReport, ServiceStatus } from '@/types';
 
 interface ServiceHistoryViewProps {
@@ -38,16 +42,8 @@ const STATUS_BADGE: Record<ServiceStatus, { label: string; className: string }> 
     className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   },
   follow_up_required: {
-    label: 'Follow-Up',
+    label: 'Follow-Up Required',
     className: 'bg-amber-50 text-amber-800 border-amber-200',
-  },
-  pending_parts: {
-    label: 'Pending Parts',
-    className: 'bg-orange-50 text-orange-800 border-orange-200',
-  },
-  monitoring: {
-    label: 'Monitoring',
-    className: 'bg-blue-50 text-blue-700 border-blue-200',
   },
 };
 
@@ -239,7 +235,8 @@ export function ServiceHistoryView({
               (p) =>
                 p.category === 'floor_plan' || p.category === 'system_schematic'
             ).length;
-            const badge = STATUS_BADGE[report.serviceStatus];
+            const badge =
+              STATUS_BADGE[normalizeServiceStatus(report.serviceStatus)];
             const isDeleting = confirmDeleteId === report.id;
             const clickUpUrl = getClickUpTaskUrl(report);
 
