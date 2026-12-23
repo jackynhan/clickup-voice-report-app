@@ -35,7 +35,7 @@ Return STRICT JSON ONLY (no markdown code fences) matching this exact schema:
   "startTime": "12-hour format h:mm AM/PM (e.g., 2:00 PM) or null if not mentioned in the story",
   "endTime": "12-hour format h:mm AM/PM (e.g., 3:30 PM) or null if not mentioned in the story",
   "equipmentSummary": [
-    "Optional: ONLY include if new, replaced, or decommissioned hardware was physically installed/swapped/removed on this visit. Format: Location/Subsystem - Make & Model (Qty: X). Return [] for pure service, inspection, or software-only visits."
+    "Optional: ONLY include billable hardware, parts, cables, or consumables physically supplied/installed/consumed by the technician during THIS visit so admin knows to charge the client. NEVER prepend a street address or site location. Format cleanly as: Item / Make & Model (Qty: X) — Brief note. Return [] if no billable equipment/consumables were supplied by the technician."
   ],
   "findings": [
     "Opening finding combining initial arrival/site condition and client-reported symptoms (do NOT prefix with 'Arrival / Site Status:')",
@@ -69,8 +69,15 @@ Strict Rules:
 3. Keep findings and actionsTaken clean, non-redundant bullet strings. Prefix each action in actionsTaken with a short category like "DSP / Audio: ..." or "Cabling & Terminations: ...".
 4. Do NOT put testing/handover inside actionsTaken—put all testing verification and client handover details in testingAndHandover.
 5. Put ANY mentioned follow-up visits, pending parts, monitoring, or colleague handoffs (e.g., "tell Daniel to...", "need Walter to check...") into followUpItems with the colleague's name in assignee. Return [] if the job is fully complete with no follow-ups.
-6. Put ANY recommended hardware replacements, cabling additions, or upgrade proposals for quoting into quoteItems. Return [] if none were mentioned.
-7. equipmentSummary MUST be [] if no hardware was physically installed, replaced, or decommissioned during this visit.
+6. Put ANY recommended future hardware replacements, cabling additions, or upgrade proposals for quoting into quoteItems (and into followUpItems if follow-up action is needed). NEVER put recommended future upgrades or pending replacements into equipmentSummary. Return [] if none were mentioned.
+7. Strict equipmentSummary billing rule:
+   - Include ONLY hardware, parts, cables, or consumables physically supplied, installed, or consumed by the technician during THIS visit (items that incur an extra billable hardware/material charge for the client).
+   - NEVER prepend or include the site street address or location prefix in equipmentSummary items (location is already shown in the report header).
+   - Format each item cleanly without a location prefix, e.g.: "Cat6 Patch Cable (Qty: 2) — Installed to replace damaged rack jumper."
+   - NEVER include client-supplied / customer-provided parts (e.g., "client-supplied replacement lamp"). Mention installing a client-supplied part in actionsTaken only, NOT in equipmentSummary.
+   - NEVER include recommended future upgrades, pending replacements, or items to be quoted (e.g., "Wi-Fi System Upgrade", "Required to replace non-functional access point").
+   - NEVER include tools or existing on-site equipment that was merely inspected, tested, restarted, or reconfigured.
+   - Return [] when no billable equipment or consumables were supplied/consumed during this service call.
 8. Only populate serviceDate (YYYY-MM-DD), startTime (12-hour h:mm AM/PM, e.g. "2:00 PM"), and endTime (12-hour h:mm AM/PM, e.g. "3:30 PM") if explicitly mentioned in the technician's story (use the provided Reference Date only to resolve explicit relative dates like "today" or "yesterday" stated in the story). Return null for any date or time not mentioned in the story.
 9. Never invent model numbers, dates, times, prices, or facts not present in the technician's story or task context.`;
 
@@ -293,6 +300,180 @@ function inferActionCategory(segment: string): string {
   return 'AV System Service';
 }
 
+const WORD_QTY_MAP: Record<string, number> = {
+  a: 1,
+  an: 1,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  twelve: 12,
+};
+
+const NON_BILLABLE_EQUIPMENT_REGEX =
+  /\b(?:client[- ]?supplied|customer[- ]?supplied|client[- ]?provided|customer[- ]?provided|owner[- ]?supplied|their own|supplied by (?:the )?(?:client|customer)|recommended?\s+(?:future\s+)?upgrade|future\s+upgrade|system\s+upgrade|upgrade\s+proposal|required\s+to\s+replace|needs?\s+to\s+replace|pending\s+replacement|to\s+be\s+replaced|to\s+be\s+quoted|for\s+quoting|quote\s+for)\b/i;
+
+function escapeRegexLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function stripLocationPrefixFromItem(
+  item: string,
+  siteLocation?: string
+): string {
+  let cleaned = item.trim();
+  if (!cleaned) return '';
+
+  // Remove explicit full siteLocation or street address segment if prepended (e.g. "123 Main St - Item")
+  const locationCandidates = new Set<string>();
+  if (siteLocation?.trim()) {
+    locationCandidates.add(siteLocation.trim());
+    const streetOnly = siteLocation.split(',')[0]?.trim();
+    if (streetOnly && streetOnly.length >= 4) {
+      locationCandidates.add(streetOnly);
+    }
+  }
+
+  for (const loc of locationCandidates) {
+    const pattern = new RegExp(
+      `^${escapeRegexLiteral(loc)}\\s*[-–—:]\\s*`,
+      'i'
+    );
+    cleaned = cleaned.replace(pattern, '').trim();
+  }
+
+  // Also strip generic street-address prefixes like "1234 Oak Street - " or "450 West Georgia St, Suite 200 - "
+  cleaned = cleaned
+    .replace(
+      /^\d{1,6}\s+[A-Za-z0-9.\s,'#-]{3,60}\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct|court|pl|place|cres|crescent|hwy|highway|pkwy|parkway)\b[^-–—]*\s*[-–—]\s+/i,
+      ''
+    )
+    .trim();
+
+  return cleaned;
+}
+
+function sanitizeEquipmentSummaryList(
+  items: string[],
+  siteLocation?: string
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  for (const raw of items) {
+    const withoutLoc = stripLocationPrefixFromItem(raw, siteLocation);
+    if (!withoutLoc) continue;
+    if (NON_BILLABLE_EQUIPMENT_REGEX.test(withoutLoc)) continue;
+    const key = withoutLoc.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(withoutLoc);
+    }
+  }
+
+  return out;
+}
+
+function formatBillablePartName(rawPart: string): string {
+  const trimmed = rawPart
+    .replace(/^(?:new|replacement|spare|extra|additional)\s+/i, '')
+    .replace(/\s+(?:to|for|in|at|on|from|because|due|as)\b.*$/i, '')
+    .replace(/[.,;]+$/, '')
+    .trim();
+  if (!trimmed) return '';
+  // Singularize simple trailing plural "s" when quantity > 1 (preserve "supplies" -> "supply", keep "ups"/"dante"/"q-sys")
+  const singular = /ies$/i.test(trimmed)
+    ? trimmed.replace(/ies$/i, 'y')
+    : /[^su]s$/i.test(trimmed) && trimmed.length > 3
+      ? trimmed.slice(0, -1)
+      : trimmed;
+
+  return singular
+    .split(/\s+/)
+    .map((word) => {
+      if (/[0-9]/.test(word) || /^[A-Z0-9-]{2,}$/.test(word)) return word;
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(' ');
+}
+
+function extractBillableEquipmentFromSegment(segment: string): string[] {
+  // Never extract from client-supplied, recommended/future, or follow-up/quoting statements
+  if (
+    NON_BILLABLE_EQUIPMENT_REGEX.test(segment) ||
+    /\b(?:recommend(?:ed|ing)?|propos(?:e|ed|ing)|quote|quoting|upgrade|pending|follow[\s-]?up|next visit|return visit|schedule|need(?:s|ed)?\s+to\s+(?:replace|install|order))\b/i.test(
+      segment
+    )
+  ) {
+    return [];
+  }
+
+  // Must indicate technician physically used, supplied, provided, or installed parts on this visit
+  const supplyActionMatch =
+    /\b(?:used|supplied|provided|consumed|installed|replaced\s+(?:the\s+\w+\s+)?with)\s+(.+)$/i.exec(
+      segment
+    );
+  if (!supplyActionMatch?.[1]) {
+    return [];
+  }
+
+  const tail = supplyActionMatch[1].trim();
+  // Exclude pure software/config/reboot/re-seat actions
+  if (
+    /\b(?:firmware|software|driver|setting|config|routing|reboot|restart|re-?seated|tested|checked|verified|inspected)\b/i.test(
+      tail
+    ) &&
+    !/\b(?:cable|patch|jumper|cord|adapter|power\s*supply|psu|connector|jack|plug|switch|extender|balun|matrix|mic|microphone|speaker|amp|amplifier|injector|poe|bracket|mount|battery|batteries|fuse|lamp|bulb|module|receiver|transmitter|transceiver|camera|sensor|relay|panel|controller|router|access\s*point|ap)\b/i.test(
+      tail
+    )
+  ) {
+    return [];
+  }
+
+  // Split compound lists like "two Cat6 patch cables and one 24V power supply"
+  const clauses = tail
+    .split(/\s*(?:,\s*and\s+|\s+and\s+|,\s*)/i)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const extracted: string[] = [];
+  for (const clause of clauses) {
+    if (NON_BILLABLE_EQUIPMENT_REGEX.test(clause)) continue;
+
+    const qtyMatch =
+      /^(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+(.+)$/i.exec(
+        clause
+      );
+    if (!qtyMatch?.[1] || !qtyMatch[2]) continue;
+
+    const rawQty = qtyMatch[1].toLowerCase();
+    const qty = /^\d+$/.test(rawQty)
+      ? Number(rawQty)
+      : (WORD_QTY_MAP[rawQty] ?? 1);
+    const partName = formatBillablePartName(qtyMatch[2]);
+    if (!partName || partName.length < 3) continue;
+
+    // Guard against capturing generic non-hardware phrases like "a test call" or "two hours"
+    if (
+      /^(?:test|call|hour|minute|min|check|meeting|visit|walkthrough|reboot|reset|issue|problem|drop|echo|step)/i.test(
+        partName
+      )
+    ) {
+      continue;
+    }
+
+    extracted.push(`${partName} (Qty: ${qty})`);
+  }
+
+  return extracted;
+}
+
 function runLocalHeuristicParser(
   transcript: string,
   taskContext?: VoiceParseRequest['taskContext']
@@ -309,7 +490,7 @@ function runLocalHeuristicParser(
     taskContext?.serviceDate
   );
 
-  const equipmentSummary: string[] = [];
+  const rawEquipmentSummary: string[] = [];
   const arrivalFindings: string[] = [];
   const findings: string[] = [];
   const actionsTaken: string[] = [];
@@ -319,21 +500,14 @@ function runLocalHeuristicParser(
 
   const arrivalRegex =
     /(?:on arrival|arrived|upon arrival|client reported|reported that)/i;
-  const hardwareChangeRegex =
-    /(?:replaced|installed|mounted|decommissioned|swapped|new unit)/i;
   const findingRegex =
-    /(?:issue|fault|echo|dropout|intermittent|failed|broken|defect|shift|noise|symptom|found|root cause|loose|misconfigured|black screen)/i;
+    /(?:issue|fault|echo|dropout|intermittent|failed|broken|defect|shift|noise|symptom|found|root cause|loose|misconfigured|black screen|non-functional|dead)/i;
   const testingRegex =
     /(?:handover|verified|tested|confirmed|walkthrough|sign-?off|operational)/i;
   const followUpRegex =
-    /(?:pending|follow[\s-]?up|next visit|schedule|check again|revisit|return visit|monitoring|todo|need to)/i;
+    /(?:pending|follow[\s-]?up|next visit|schedule|check again|revisit|return visit|monitoring|todo|need to|required to replace)/i;
   const quoteRegex =
-    /(?:quote|quoting|upgrade|recommend|propose|replace.*with|new\s+(?:mic|cable|switch|dsp|display|camera))/i;
-
-  const locationPrefix =
-    taskContext?.siteLocation?.split(',')[0]?.trim() ||
-    taskContext?.projectName?.trim() ||
-    'On-Site AV System';
+    /(?:quote|quoting|upgrade|recommend|propose|required to replace|new\s+(?:mic|cable|switch|dsp|display|camera|access point|wi-?fi))/i;
 
   const seen = new Set<string>();
   for (const seg of segments) {
@@ -346,8 +520,9 @@ function runLocalHeuristicParser(
     if (seen.has(key)) continue;
     seen.add(key);
 
-    if (hardwareChangeRegex.test(cleanSeg)) {
-      equipmentSummary.push(`${locationPrefix} - ${cleanSeg} (Qty: 1)`);
+    const billableParts = extractBillableEquipmentFromSegment(cleanSeg);
+    if (billableParts.length > 0) {
+      rawEquipmentSummary.push(...billableParts);
     }
 
     if (followUpRegex.test(cleanSeg)) {
@@ -386,6 +561,11 @@ function runLocalHeuristicParser(
       }
     }
   }
+
+  const equipmentSummary = sanitizeEquipmentSummaryList(
+    rawEquipmentSummary,
+    taskContext?.siteLocation
+  );
 
   const combinedFindings = [...arrivalFindings, ...findings];
   if (combinedFindings.length === 0) {
@@ -516,7 +696,8 @@ function sanitizeParsedPayload(
   raw: Record<string, unknown>,
   provider: 'gemini' | 'openai',
   fallbackTranscript: string,
-  modelUsed?: string
+  modelUsed?: string,
+  siteLocation?: string
 ): VoiceParseResponse {
   const serviceDate = normalizeServiceDate(raw.serviceDate);
   const startTime = normalize12HourTime(raw.startTime);
@@ -529,7 +710,10 @@ function sanitizeParsedPayload(
           .replace(/^arrival\s*\/\s*site\s*status:\s*/i, '')
           .trim()
       : '';
-  const equipmentSummary = toStringArray(raw.equipmentSummary);
+  const equipmentSummary = sanitizeEquipmentSummaryList(
+    toStringArray(raw.equipmentSummary),
+    siteLocation
+  );
   const rawFindings = toStringArray(raw.findings ?? raw.keyFindings).map((f) =>
     f.replace(/^arrival\s*\/\s*site\s*status:\s*/i, '').trim()
   );
@@ -649,7 +833,8 @@ async function callGeminiOnce(
 async function parseWithGemini(
   apiKey: string,
   userPrompt: string,
-  transcript: string
+  transcript: string,
+  siteLocation?: string
 ): Promise<VoiceParseResponse> {
   const candidates = getGeminiModelCandidates();
   const attemptErrors: string[] = [];
@@ -713,7 +898,13 @@ async function parseWithGemini(
     }
 
     const parsed = extractJsonObject(text);
-    return sanitizeParsedPayload(parsed, 'gemini', transcript, model);
+    return sanitizeParsedPayload(
+      parsed,
+      'gemini',
+      transcript,
+      model,
+      siteLocation
+    );
   }
 
   throw new Error(attemptErrors.join(' | ') || 'All Gemini models failed');
@@ -722,7 +913,8 @@ async function parseWithGemini(
 async function parseWithOpenAI(
   apiKey: string,
   userPrompt: string,
-  transcript: string
+  transcript: string,
+  siteLocation?: string
 ): Promise<VoiceParseResponse> {
   const model = process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
 
@@ -757,7 +949,13 @@ async function parseWithOpenAI(
   if (!text) throw new Error('OpenAI returned empty response');
 
   const parsed = extractJsonObject(text);
-  return sanitizeParsedPayload(parsed, 'openai', transcript, model);
+  return sanitizeParsedPayload(
+    parsed,
+    'openai',
+    transcript,
+    model,
+    siteLocation
+  );
 }
 
 export async function POST(request: NextRequest) {
@@ -808,7 +1006,8 @@ export async function POST(request: NextRequest) {
       const result = await parseWithGemini(
         geminiKey,
         userPrompt,
-        cleanTranscript
+        cleanTranscript,
+        ctx?.siteLocation
       );
       return NextResponse.json(result, { status: 200 });
     } catch (error) {
@@ -823,7 +1022,8 @@ export async function POST(request: NextRequest) {
       const result = await parseWithOpenAI(
         openaiKey,
         userPrompt,
-        cleanTranscript
+        cleanTranscript,
+        ctx?.siteLocation
       );
       return NextResponse.json(result, { status: 200 });
     } catch (error) {

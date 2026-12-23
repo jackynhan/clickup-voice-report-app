@@ -688,6 +688,9 @@ export default function HomePage() {
         parsed.startTime || parsed.endTime
           ? [parsed.startTime, parsed.endTime].filter(Boolean).join(' - ')
           : '',
+        parsed.equipmentSummary && parsed.equipmentSummary.length > 0
+          ? `${parsed.equipmentSummary.length} billable equip`
+          : '',
         `${parsed.findings.length} findings`,
         `${parsed.actionsTaken.length} actions`,
         parsed.followUpItems.length > 0

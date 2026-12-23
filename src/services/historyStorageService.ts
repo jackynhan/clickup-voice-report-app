@@ -282,6 +282,7 @@ export function hasMeaningfulDraftContent(
       report.siteLocation.trim() ||
       report.rawTranscript?.trim() ||
       report.summaryNotesMarkdown.trim() ||
+      report.structuredDraft?.equipmentSummary?.some((e) => e.trim()) ||
       report.structuredDraft?.findings.some((f) => f.trim()) ||
       report.structuredDraft?.actionsTaken.some((a) => a.trim()) ||
       report.structuredDraft?.testingAndHandover.trim() ||

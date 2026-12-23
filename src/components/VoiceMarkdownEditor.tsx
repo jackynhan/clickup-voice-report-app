@@ -15,7 +15,10 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Package,
+  Plus,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { useVoiceDictation } from '@/hooks/useVoiceDictation';
 import { cn } from '@/lib/cn';
@@ -51,7 +54,7 @@ interface VoiceMarkdownEditorProps {
 }
 
 const SAMPLE_WHOLE_STORY =
-  'On December 21, 2026 from 2:00 PM to 3:30 PM, arrived at the 18th Floor Boardroom where the client reported noticeable far-end echo during Microsoft Teams meetings and intermittent 2-second black screens when connecting laptops via the table USB-C cable. Inspected the Q-SYS DSP configuration and HDMI matrix, finding that the Q-SYS AEC reference routing was misconfigured and the under-table USB-C connector was loose, causing intermittent signal drops. Reconfigured the Q-SYS AEC reference routing, re-seated and strain-relieved the under-table USB-C connection, and ran two test Microsoft Teams calls with client IT confirming echo was eliminated and video remained stable. Completed operational handover with the client. For follow-up, ask Daniel to schedule a return visit to re-pull the under-table cabling and update the system schematic. Also recommend quoting 1 replacement 3m active USB-C cable and 1 Shure MXA920 ceiling array microphone upgrade.';
+  'On December 21, 2026 from 2:00 PM to 3:30 PM, arrived at the 18th Floor Boardroom where the client reported noticeable far-end echo during Microsoft Teams meetings and intermittent 2-second black screens when connecting laptops via the table USB-C cable. Inspected the Q-SYS DSP configuration and HDMI matrix, finding that the Q-SYS AEC reference routing was misconfigured and the under-table USB-C connector was loose, causing intermittent signal drops. Reconfigured the Q-SYS AEC reference routing, used two Cat6 patch cables to replace damaged rack jumpers, re-seated and strain-relieved the under-table USB-C connection, and ran two test Microsoft Teams calls with client IT confirming echo was eliminated and video remained stable. Completed operational handover with the client. For follow-up, ask Daniel to schedule a return visit to re-pull the under-table cabling and update the system schematic. Also recommend quoting 1 replacement 3m active USB-C cable and 1 Shure MXA920 ceiling array microphone upgrade.';
 
 function formatTimer(seconds: number): string {
   const m = String(Math.floor(seconds / 60)).padStart(2, '0');
@@ -77,6 +80,7 @@ export function VoiceMarkdownEditor({
   const [lastParseResult, setLastParseResult] =
     useState<VoiceParseResponse | null>(null);
   const [lastSummarizedStory, setLastSummarizedStory] = useState<string>('');
+  const [newEquipmentInput, setNewEquipmentInput] = useState<string>('');
 
   const markdownRef = useRef<HTMLTextAreaElement | null>(null);
   const rawTranscriptRef = useRef(rawTranscript);
@@ -161,6 +165,32 @@ export function VoiceMarkdownEditor({
     onStructuredDraftChange(nextDraft, nextMarkdown);
   };
 
+  const equipmentItems = currentDraft.equipmentSummary ?? [];
+
+  const handleAddEquipmentItem = () => {
+    const trimmed = newEquipmentInput.replace(/^\s*[-*•]\s*/, '').trim();
+    if (!trimmed) return;
+    updateDraftField({
+      equipmentSummary: [...equipmentItems, trimmed],
+    });
+    setNewEquipmentInput('');
+  };
+
+  const handleUpdateEquipmentItem = (index: number, value: string) => {
+    const cleaned = value.replace(/^\s*[-*•]\s*/, '');
+    updateDraftField({
+      equipmentSummary: equipmentItems.map((item, i) =>
+        i === index ? cleaned : item
+      ),
+    });
+  };
+
+  const handleDeleteEquipmentItem = (index: number) => {
+    updateDraftField({
+      equipmentSummary: equipmentItems.filter((_, i) => i !== index),
+    });
+  };
+
   const insertMarkdownSnippet = (
     before: string,
     after = '',
@@ -198,6 +228,7 @@ export function VoiceMarkdownEditor({
 
   const hasStructuredContent = Boolean(
     summaryNotesMarkdown.trim() ||
+      equipmentItems.some((item) => item.trim()) ||
       currentDraft.findings.length > 0 ||
       currentDraft.actionsTaken.length > 0 ||
       currentDraft.testingAndHandover.trim()
@@ -363,6 +394,10 @@ export function VoiceMarkdownEditor({
                         .filter(Boolean)
                         .join(' - ')
                     : '',
+                  lastParseResult.equipmentSummary &&
+                  lastParseResult.equipmentSummary.length > 0
+                    ? `${lastParseResult.equipmentSummary.length} Billable Equip`
+                    : '',
                   `${lastParseResult.findings.length} Findings`,
                   `${lastParseResult.actionsTaken.length} Actions`,
                   lastParseResult.followUpItems.length
@@ -448,6 +483,85 @@ export function VoiceMarkdownEditor({
 
         {viewMode === 'fields' && (
           <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/40 p-3.5">
+            {/* Editable Equipment Summary (Billable / Consumed Parts Only) */}
+            <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <label
+                    htmlFor="field-add-equipment-item"
+                    className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-700"
+                  >
+                    <Package className="h-3.5 w-3.5 text-blue-700" />
+                    <span>Equipment Summary</span>
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                      {equipmentItems.filter((i) => i.trim()).length}
+                    </span>
+                  </label>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    Only list billable parts/equipment supplied or consumed during this visit (leave blank if none).
+                  </p>
+                </div>
+              </div>
+
+              {equipmentItems.length > 0 && (
+                <div className="space-y-2">
+                  {equipmentItems.map((item, idx) => (
+                    <div
+                      key={`equip-row-${idx}`}
+                      className="flex items-center gap-2"
+                    >
+                      <input
+                        id={`field-equipment-item-${idx}`}
+                        type="text"
+                        value={item}
+                        onChange={(e) =>
+                          handleUpdateEquipmentItem(idx, e.target.value)
+                        }
+                        placeholder="e.g., Cat6 Patch Cable (Qty: 2) — Installed to replace damaged rack jumper."
+                        className="min-h-[40px] flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteEquipmentItem(idx)}
+                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-400 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                        aria-label={`Remove equipment item ${idx + 1}`}
+                        title="Remove item"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex gap-2">
+                <input
+                  id="field-add-equipment-item"
+                  type="text"
+                  value={newEquipmentInput}
+                  onChange={(e) => setNewEquipmentInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddEquipmentItem();
+                    }
+                  }}
+                  placeholder="Add billable part (e.g., Cat6 Patch Cable (Qty: 2) — Replaced damaged jumper)"
+                  className="min-h-[40px] flex-1 rounded-xl border border-slate-300 bg-slate-50/70 px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+                <button
+                  id="btn-add-equipment-item"
+                  type="button"
+                  onClick={handleAddEquipmentItem}
+                  disabled={!newEquipmentInput.trim()}
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 transition hover:bg-slate-50 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add Item</span>
+                </button>
+              </div>
+            </div>
+
             <div>
               <label
                 htmlFor="field-structured-findings"

@@ -3,7 +3,6 @@ import type {
   FormattedReportOutput,
   ParsedFollowUpItem,
   PhotoAttachment,
-  QuoteItem,
   ServiceReport,
   StructuredReportDraft,
 } from '@/types';
@@ -420,23 +419,41 @@ function parseEditorMarkdownSections(markdown: string): ExtractedMarkdownSection
   return result;
 }
 
-function formatQuoteItemAsEquipmentBullet(
-  item: QuoteItem,
-  fallbackLocation: string
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Strips any accidental street-address or site-location prefix from an
+ * Equipment Summary line since site location is already displayed in the header.
+ */
+function stripLocationPrefixFromEquipmentLine(
+  item: string,
+  siteLocation?: string
 ): string {
-  const subsystem = fallbackLocation.trim() || 'On-Site AV System';
-  const makeModel = [item.equipmentName.trim(), item.modelOrSku.trim()]
-    .filter(Boolean)
-    .join(' ');
-  const label = makeModel || 'Hardware Item';
-  const qtyText =
-    item.unit && item.unit.trim().toLowerCase() !== 'pcs'
-      ? `Qty: ${item.quantity} ${item.unit.trim()}`
-      : `Qty: ${item.quantity}`;
-  const noteSuffix = item.engineeringNotes.trim()
-    ? ` — ${item.engineeringNotes.trim()}`
-    : '';
-  return `${subsystem} - ${label} (${qtyText})${noteSuffix}`;
+  let cleaned = cleanBulletText(item);
+  if (!cleaned) return '';
+
+  if (siteLocation?.trim()) {
+    const candidates = [
+      siteLocation.trim(),
+      siteLocation.split(',')[0]?.trim() || '',
+    ].filter((c) => c.length >= 4);
+
+    for (const loc of candidates) {
+      const pattern = new RegExp(`^${escapeRegExp(loc)}\\s*[-–—:]\\s*`, 'i');
+      cleaned = cleaned.replace(pattern, '').trim();
+    }
+  }
+
+  cleaned = cleaned
+    .replace(
+      /^\d{1,6}\s+[A-Za-z0-9.\s,'#-]{3,60}\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct|court|pl|place|cres|crescent|hwy|highway|pkwy|parkway)\b[^-–—]*\s*[-–—]\s+/i,
+      ''
+    )
+    .trim();
+
+  return cleaned;
 }
 
 function getDiagramReferenceLabel(
@@ -607,20 +624,19 @@ export function formatServiceReport(
     ].join('\n')
   );
 
-  // 2. Equipment Summary (Optional — omit entirely when no hardware is involved)
-  const hardwareFromForm = report.quoteItems
-    .filter((q) => q.equipmentName.trim() || q.modelOrSku.trim())
-    .map((q) =>
-      formatQuoteItemAsEquipmentBullet(
-        q,
-        report.siteLocation || report.projectName
-      )
-    );
+  // 2. Equipment Summary (Optional — strictly billable parts/equipment supplied or consumed on this visit; omit entirely when empty)
+  const rawEquipmentList =
+    report.structuredDraft !== undefined
+      ? report.structuredDraft.equipmentSummary ?? []
+      : parsed.equipmentBullets;
 
-  const equipmentBullets = dedupeStrings([
-    ...parsed.equipmentBullets,
-    ...hardwareFromForm,
-  ]);
+  const equipmentBullets = dedupeStrings(
+    rawEquipmentList
+      .map((item) =>
+        stripLocationPrefixFromEquipmentLine(item, report.siteLocation)
+      )
+      .filter(Boolean)
+  );
 
   if (equipmentBullets.length > 0) {
     blocks.push(
