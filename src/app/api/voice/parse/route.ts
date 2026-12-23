@@ -16,12 +16,13 @@ export const revalidate = 0;
 export const maxDuration = 60;
 
 const GEMINI_FALLBACK_MODELS = [
-  'gemini-flash-lite-latest',
   'gemini-flash-latest',
+  'gemini-flash-lite-latest',
 ];
 const TRANSIENT_RETRY_DELAYS_MS = [800];
 
 const SYSTEM_PROMPT = `Summarize AV/ELV field service transcripts into concise, client-ready English JSON (auto-detect input language; zero non-English characters).
+Preserve all specific rooms/zones, device models, wiring/network findings, troubleshooting steps, symptoms, root causes, and verification results from the transcript. Do not over-summarize into generic one-liners.
 
 Field rules:
 - projectName: concise 2-8 word summary of rooms/zones/systems serviced from the transcript; never include client name, technician name, ClickUp boilerplate, or tags; empty string if unclear.
@@ -959,7 +960,7 @@ async function callGeminiOnce(
 
   const generationConfig: Record<string, unknown> = {
     temperature: 0.2,
-    maxOutputTokens: 1024,
+    maxOutputTokens: 4096,
     responseMimeType: 'application/json',
     responseSchema: GEMINI_RESPONSE_SCHEMA,
   };
