@@ -29,9 +29,14 @@ import {
   postClickUpCommentRequest,
   updateClickUpStatusRequest,
   uploadClickUpAttachmentsSequentially,
+  uploadClickUpFileAttachmentRequest,
   type FailedAttachmentUpload,
 } from '@/services/clickupSubmitService';
-import { exportClientReadyServiceReportPdf } from '@/services/pdfReportGenerator';
+import {
+  buildClickUpReportPdfFileName,
+  exportClientReadyServiceReportPdf,
+  generateClientReadyServiceReportPdf,
+} from '@/services/pdfReportGenerator';
 import {
   extractClientReadyReportData,
   formatReturnVisitFollowUpComment,
@@ -162,6 +167,10 @@ export function ReportPreviewCopyModal({
   const [failedAttachments, setFailedAttachments] = useState<
     FailedAttachmentUpload[]
   >([]);
+  const [pdfReportUploaded, setPdfReportUploaded] = useState(false);
+  const [pdfReportUploadError, setPdfReportUploadError] = useState<
+    string | null
+  >(null);
 
   const [autoCreateSalesTask, setAutoCreateSalesTask] = useState(true);
   const [creatingSalesTask, setCreatingSalesTask] = useState(false);
@@ -197,6 +206,8 @@ export function ReportPreviewCopyModal({
       setNetworkFailureOfferQueue(false);
       setPostError(null);
       setFailedAttachments([]);
+      setPdfReportUploaded(false);
+      setPdfReportUploadError(null);
       setAutoCreateSalesTask(true);
       setCreatingSalesTask(false);
       setLocalSalesTask(null);
@@ -423,6 +434,38 @@ export function ReportPreviewCopyModal({
     }
   };
 
+  const generateAndUploadReportPdf = async (
+    taskId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    setPostingPhaseLabel('Generating & attaching report PDF...');
+    try {
+      const { blob } = await generateClientReadyServiceReportPdf(report);
+      const pdfFilename = buildClickUpReportPdfFileName(report);
+      const res = await uploadClickUpFileAttachmentRequest({
+        taskId,
+        blob,
+        filename: pdfFilename,
+        clickupApiToken,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          error:
+            res.error || `Failed to upload "${pdfFilename}" to ClickUp.`,
+        };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to generate or upload report PDF to ClickUp.',
+      };
+    }
+  };
+
   const handlePostToClickUp = async (allowRepost = false) => {
     if (!hasRealClickUpTask || !report.taskId || postingToClickUp) {
       return;
@@ -447,6 +490,8 @@ export function ReportPreviewCopyModal({
     setStatusUpdateError(null);
     setSalesTaskError(null);
     setFailedAttachments([]);
+    setPdfReportUploaded(false);
+    setPdfReportUploadError(null);
 
     try {
       // 1. Always send clean plain text with zero raw Markdown syntax to ClickUp
@@ -504,7 +549,10 @@ export function ReportPreviewCopyModal({
         targetClickUpStatus
       );
 
-      // 5. If Sales / Upgrade follow-ups exist and auto-create is checked, create & link task in "sale V2"
+      // 5. Generate and upload the client-ready Service Report PDF (non-blocking for comment/status)
+      const pdfUploadResult = await generateAndUploadReportPdf(report.taskId);
+
+      // 6. If Sales / Upgrade follow-ups exist and auto-create is checked, create & link task in "sale V2"
       let createdSalesTaskInfo: SalesTaskCreatedInfo | undefined =
         effectiveSalesTask ?? undefined;
       if (
@@ -552,6 +600,13 @@ export function ReportPreviewCopyModal({
       setLocalUploadedIds(mergedUploadedIds);
       setLastUploadedCount(newlyUploadedIds.length);
       setFailedAttachments(uploadFailures);
+      setPdfReportUploaded(pdfUploadResult.ok);
+      if (!pdfUploadResult.ok) {
+        setPdfReportUploadError(
+          pdfUploadResult.error ||
+            'Failed to attach generated PDF report to ClickUp.'
+        );
+      }
       if (statusResult.ok && statusResult.appliedStatus) {
         setLocalUpdatedStatus(statusResult.appliedStatus);
       } else if (statusResult.error) {
@@ -562,7 +617,8 @@ export function ReportPreviewCopyModal({
 
       if (onPostedToClickUp) {
         await onPostedToClickUp(updatedReport, {
-          hasAttachmentFailures: uploadFailures.length > 0,
+          hasAttachmentFailures:
+            uploadFailures.length > 0 || !pdfUploadResult.ok,
         });
       } else if (onSaveReport) {
         await triggerSave(updatedReport);
@@ -579,6 +635,27 @@ export function ReportPreviewCopyModal({
           err instanceof Error
             ? err.message
             : 'Failed to post report to ClickUp Task Activity.'
+        );
+      }
+    } finally {
+      setPostingToClickUp(false);
+      setPostingPhaseLabel('');
+    }
+  };
+
+  const handleRetryPdfReportUploadOnly = async () => {
+    if (!hasRealClickUpTask || !report.taskId || postingToClickUp) return;
+
+    setPostingToClickUp(true);
+    setPdfReportUploadError(null);
+    try {
+      const pdfUploadResult = await generateAndUploadReportPdf(report.taskId);
+      if (pdfUploadResult.ok) {
+        setPdfReportUploaded(true);
+      } else {
+        setPdfReportUploadError(
+          pdfUploadResult.error ||
+            'Failed to attach generated PDF report to ClickUp.'
         );
       }
     } finally {
@@ -829,6 +906,7 @@ export function ReportPreviewCopyModal({
                 {lastUploadedCount > 0
                   ? `Posted report & ${lastUploadedCount} ${lastUploadedCount === 1 ? 'file' : 'files'} to ClickUp`
                   : 'Posted to ClickUp'}
+                {pdfReportUploaded ? ' · PDF report attached' : ''}
                 {effectiveReturnVisitPostedAt
                   ? ' · Separate return-visit follow-up comment posted'
                   : ''}
@@ -902,6 +980,34 @@ export function ReportPreviewCopyModal({
               <p className="pl-6 text-[11px] text-amber-900">
                 {statusUpdateError}
               </p>
+            </div>
+          )}
+
+          {pdfReportUploadError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 space-y-2"
+            >
+              <div className="flex items-start gap-2 font-semibold">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  Report comment was posted, but the generated PDF report could not be attached to ClickUp:
+                </span>
+              </div>
+              <p className="pl-6 text-[11px] text-amber-900">
+                {pdfReportUploadError}
+              </p>
+              <div className="pl-6">
+                <button
+                  type="button"
+                  onClick={() => void handleRetryPdfReportUploadOnly()}
+                  disabled={postingToClickUp}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-amber-600 px-3 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-60"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Retry PDF Upload</span>
+                </button>
+              </div>
             </div>
           )}
 

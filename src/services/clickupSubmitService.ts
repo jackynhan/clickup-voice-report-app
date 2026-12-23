@@ -220,6 +220,61 @@ export async function uploadClickUpAttachmentsSequentially(params: {
   return { succeededIds, failures };
 }
 
+export async function uploadClickUpFileAttachmentRequest(params: {
+  taskId: string;
+  blob: Blob;
+  filename: string;
+  clickupApiToken?: string;
+}): Promise<{
+  ok: boolean;
+  attachmentId?: string;
+  title?: string;
+  error?: string;
+}> {
+  try {
+    const formData = new FormData();
+    formData.append('taskId', params.taskId);
+    formData.append('filename', params.filename);
+    formData.append('file', params.blob, params.filename);
+
+    const response = await fetch('/api/clickup/upload-attachment', {
+      method: 'POST',
+      headers: buildClickUpAuthHeaders(params.clickupApiToken),
+      body: formData,
+    });
+
+    const data = (await response.json().catch(() => ({}))) as {
+      success?: boolean;
+      attachmentId?: string;
+      title?: string;
+      error?: string;
+    };
+
+    if (!response.ok || !data.success) {
+      return {
+        ok: false,
+        error:
+          data.error ||
+          `Failed to upload "${params.filename}" (HTTP ${response.status}).`,
+      };
+    }
+
+    return {
+      ok: true,
+      attachmentId: data.attachmentId,
+      title: data.title || params.filename,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : `Failed to upload "${params.filename}" to ClickUp.`,
+    };
+  }
+}
+
 export async function updateClickUpStatusRequest(params: {
   taskId: string;
   status: 'TO BILL' | 'FOLLOW UP REQUIRED';

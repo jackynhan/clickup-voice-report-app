@@ -128,6 +128,30 @@ function buildPdfFileName(report: ServiceReport): string {
   return `Intersystem-Service-Report-${slug || 'visit'}-${datePart}.pdf`;
 }
 
+/**
+ * Builds a clean, filename-safe ClickUp attachment name for the generated PDF:
+ * "{clientName} - Service Report - {date}.pdf"
+ */
+export function buildClickUpReportPdfFileName(report: ServiceReport): string {
+  const rawClient =
+    extractClientName(report.clientName, report.technicianName) ||
+    report.clientName.trim() ||
+    extractClientName(report.taskTitle, report.technicianName) ||
+    'Client';
+  const safeClient =
+    rawClient
+      .replace(/[\\/:*?"<>|]+/g, ' ')
+      .replace(/[^a-zA-Z0-9 ._-]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 60) || 'Client';
+  const fallbackDate = new Date().toISOString().slice(0, 10);
+  const safeDate =
+    (report.serviceDate.trim() || fallbackDate).replace(/[^0-9-]+/g, '') ||
+    fallbackDate;
+  return `${safeClient} - Service Report - ${safeDate}.pdf`;
+}
+
 function formatSectionHeadingTitle(rawUpper: string): string {
   const lower = rawUpper.toLowerCase();
   if (lower.includes('key findings')) return 'Key Findings & Troubleshooting';

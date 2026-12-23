@@ -11,9 +11,11 @@ function sanitizeFileName(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return `attachment-${Date.now()}.jpg`;
   const clean = trimmed
-    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/[\\/:*?"<>|]+/g, '-')
+    .replace(/[^a-zA-Z0-9 ._-]+/g, '')
+    .replace(/\s+/g, ' ')
     .replace(/-{2,}/g, '-')
-    .replace(/(^-|-$)/g, '')
+    .replace(/^[-.\s]+|[-.\s]+$/g, '')
     .slice(0, 120);
   return clean || `attachment-${Date.now()}.jpg`;
 }
