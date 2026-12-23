@@ -11,7 +11,9 @@ export const revalidate = 0;
 export const maxDuration = 30;
 
 const CLICKUP_API_BASE = 'https://api.clickup.com/api/v2';
-const TARGET_LIST_NAME = 'sale V2';
+const DEFAULT_SALES_V2_LIST_ID = '901715209838';
+const TARGET_LIST_NAME = 'Sales V2 -> Pipeline';
+const DEFAULT_SALES_TASK_STATUS = 'INTAKE';
 
 interface SalesFollowUpInput {
   title?: string;
@@ -34,95 +36,10 @@ interface CreateSalesTaskBody {
   salesFollowUps?: SalesFollowUpInput[];
 }
 
-interface ClickUpListSummary {
-  id: string;
-  name: string;
-}
-
-function normalizeListName(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
-async function clickupGetJson<T>(url: string, apiToken: string): Promise<T | null> {
-  const res = await fetch(url, {
-    method: 'GET',
-    headers: {
-      Authorization: apiToken,
-      'Content-Type': 'application/json',
-    },
-    cache: 'no-store',
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!res.ok) return null;
-  return (await res.json()) as T;
-}
-
-async function resolveSaleV2List(
-  apiToken: string
-): Promise<{ listId: string; listName: string } | null> {
-  const envListId = process.env.CLICKUP_SALES_V2_LIST_ID?.trim();
-  if (envListId) {
-    return { listId: envListId, listName: TARGET_LIST_NAME };
-  }
-
-  const teamIds: string[] = [];
-  const envTeamId = process.env.CLICKUP_TEAM_ID?.trim();
-  if (envTeamId) {
-    teamIds.push(envTeamId);
-  } else {
-    const teamsResp = await clickupGetJson<{
-      teams?: Array<{ id: string }>;
-    }>(`${CLICKUP_API_BASE}/team`, apiToken);
-    for (const t of teamsResp?.teams ?? []) {
-      if (t?.id) teamIds.push(String(t.id));
-    }
-  }
-
-  let fallbackMatch: { listId: string; listName: string } | null = null;
-
-  for (const teamId of teamIds) {
-    const spacesResp = await clickupGetJson<{
-      spaces?: Array<{ id: string; name?: string }>;
-    }>(
-      `${CLICKUP_API_BASE}/team/${encodeURIComponent(teamId)}/space?archived=false`,
-      apiToken
-    );
-
-    for (const space of spacesResp?.spaces ?? []) {
-      if (!space?.id) continue;
-
-      const [folderlessResp, foldersResp] = await Promise.all([
-        clickupGetJson<{ lists?: ClickUpListSummary[] }>(
-          `${CLICKUP_API_BASE}/space/${encodeURIComponent(space.id)}/list?archived=false`,
-          apiToken
-        ),
-        clickupGetJson<{
-          folders?: Array<{ id: string; lists?: ClickUpListSummary[] }>;
-        }>(
-          `${CLICKUP_API_BASE}/space/${encodeURIComponent(space.id)}/folder?archived=false`,
-          apiToken
-        ),
-      ]);
-
-      const candidateLists: ClickUpListSummary[] = [
-        ...(folderlessResp?.lists ?? []),
-        ...(foldersResp?.folders ?? []).flatMap((f) => f.lists ?? []),
-      ];
-
-      for (const list of candidateLists) {
-        if (!list?.id || !list?.name) continue;
-        const normalized = normalizeListName(list.name);
-        if (normalized === 'sale v2') {
-          return { listId: String(list.id), listName: list.name };
-        }
-        if (!fallbackMatch && (normalized === 'sales v2' || normalized.includes('sale v2'))) {
-          fallbackMatch = { listId: String(list.id), listName: list.name };
-        }
-      }
-    }
-  }
-
-  return fallbackMatch;
+function resolveSaleV2List(): { listId: string; listName: string } {
+  const listId =
+    process.env.CLICKUP_SALES_V2_LIST_ID?.trim() || DEFAULT_SALES_V2_LIST_ID;
+  return { listId, listName: TARGET_LIST_NAME };
 }
 
 export async function POST(request: NextRequest) {
@@ -151,7 +68,7 @@ export async function POST(request: NextRequest) {
       {
         success: false,
         error:
-          'At least one Sales / Upgrade follow-up item is required to create a sale V2 task.',
+          'At least one Sales / Upgrade follow-up item is required to create a Sales V2 task.',
       },
       { status: 400 }
     );
@@ -170,17 +87,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const targetList = await resolveSaleV2List(apiToken);
-    if (!targetList) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            'Could not find ClickUp list "sale V2". Verify your ClickUp workspace access or set CLICKUP_SALES_V2_LIST_ID in environment variables.',
-        },
-        { status: 404 }
-      );
-    }
+    const targetList = resolveSaleV2List();
 
     const clientProjectParts = [
       String(body.clientName ?? '').trim(),
@@ -266,6 +173,7 @@ export async function POST(request: NextRequest) {
         body: JSON.stringify({
           name: taskName,
           description,
+          status: DEFAULT_SALES_TASK_STATUS,
         }),
         cache: 'no-store',
         signal: AbortSignal.timeout(20000),
