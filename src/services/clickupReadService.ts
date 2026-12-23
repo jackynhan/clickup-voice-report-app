@@ -3,6 +3,7 @@ import {
   toPublicTechnicianOption,
   type ServerTechnicianRecord,
 } from '@/config/technicians';
+import { extractClientName } from '@/services/reportFormatter';
 import type {
   ClickUpTask,
   ClickUpTasksResponse,
@@ -316,6 +317,16 @@ function mapRawTask(raw: ClickUpRawTask): ClickUpTask {
   const dateCreated = parseClickUpDateToIso(raw.date_created);
   const dateUpdated = parseClickUpDateToIso(raw.date_updated);
 
+  const assigneeNames = (raw.assignees ?? [])
+    .map((a) => a.username ?? a.email ?? '')
+    .filter(Boolean);
+  const resolvedClientName =
+    extractClientName(customClient ?? '', assigneeNames[0]) ||
+    extractClientName(raw.name, assigneeNames[0]) ||
+    extractClientName(project, assigneeNames[0]) ||
+    customClient ||
+    project;
+
   return {
     id: raw.id,
     customId: raw.custom_id ?? undefined,
@@ -328,11 +339,9 @@ function mapRawTask(raw: ClickUpRawTask): ClickUpTask {
     listName,
     folderName,
     spaceName,
-    clientName: customClient ?? project,
+    clientName: resolvedClientName,
     siteLocation: customLocation,
-    assignees: (raw.assignees ?? [])
-      .map((a) => a.username ?? a.email ?? '')
-      .filter(Boolean),
+    assignees: assigneeNames,
     startDate,
     dueDate,
     dateCreated,

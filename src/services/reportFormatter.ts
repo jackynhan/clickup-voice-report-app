@@ -248,6 +248,11 @@ export function createEmptyReport(
     ? undefined
     : getClickUpTaskUrl({ taskId: task?.id, taskUrl: task?.url }) ?? undefined;
 
+  const resolvedTech = defaultTechnician || task?.assignees[0] || '';
+  const resolvedClientName = task
+    ? resolveClientNameFromTask(task, resolvedTech)
+    : '';
+
   return {
     id,
     taskId: task?.id ?? null,
@@ -256,9 +261,9 @@ export function createEmptyReport(
     taskTitle: task?.name ?? '',
     projectName: task?.project ?? '',
     listName: task?.listName ?? '',
-    clientName: task?.clientName ?? '',
+    clientName: resolvedClientName,
     siteLocation: task?.siteLocation ?? '',
-    technicianName: defaultTechnician || task?.assignees[0] || '',
+    technicianName: resolvedTech,
     serviceDate,
     startTime,
     endTime,
@@ -462,7 +467,7 @@ function parseEditorMarkdownSections(markdown: string): ExtractedMarkdownSection
 
     if (
       currentBucket === 'header' &&
-      /^\*\s+\*\*(?:Date|Time|Prepared By|Client\s*\/\s*Project|Location):\*\*/i.test(
+      /^\*\s+\*\*(?:Date|Time|Prepared By|Client(?:\s*\/\s*Project)?|Location):\*\*/i.test(
         trimmed
       )
     ) {
@@ -662,12 +667,12 @@ export function formatServiceReport(
       ? `${start12} - ${end12}`
       : start12 || end12 || 'N/A';
 
-  const clientProjectParts = [
-    report.clientName.trim(),
-    report.taskTitle.trim() || report.projectName.trim(),
-  ].filter(Boolean);
-  const clientProjectLine =
-    clientProjectParts.length > 0 ? clientProjectParts.join(' - ') : 'N/A';
+  const resolvedClient =
+    extractClientName(report.clientName, report.technicianName) ||
+    report.clientName.trim() ||
+    extractClientName(report.taskTitle, report.technicianName) ||
+    extractClientName(report.projectName, report.technicianName);
+  const clientLine = resolvedClient || 'N/A';
 
   const locationLine = report.siteLocation.trim() || 'N/A';
   const preparedBy = report.technicianName.trim() || 'Technician';
@@ -683,7 +688,7 @@ export function formatServiceReport(
       `* **Date:** ${dateLine}`,
       `* **Time:** ${timeRange}`,
       `* **Prepared By:** ${preparedBy}`,
-      `* **Client / Project:** ${clientProjectLine}`,
+      `* **Client:** ${clientLine}`,
       `* **Location:** ${locationLine}`,
     ].join('\n')
   );
@@ -694,7 +699,7 @@ export function formatServiceReport(
       `Date: ${sanitizePlainTextLine(dateLine)}`,
       `Time: ${sanitizePlainTextLine(plainTimeRange)}`,
       `Prepared By: ${sanitizePlainTextLine(preparedBy)}`,
-      `Client / Project: ${sanitizePlainTextLine(clientProjectLine)}`,
+      `Client: ${sanitizePlainTextLine(clientLine)}`,
       `Location: ${sanitizePlainTextLine(locationLine)}`,
     ].join('\n')
   );
@@ -950,7 +955,7 @@ export interface ClientReadyReportData {
   date: string;
   time12Hour: string;
   preparedBy: string;
-  clientProject: string;
+  client: string;
   location: string;
   statusLabel: string;
   sections: ClientReadyReportSection[];
@@ -981,14 +986,14 @@ export function extractClientReadyReportData(
   const time12Hour =
     start12 && end12 ? `${start12} - ${end12}` : start12 || end12 || 'N/A';
 
-  const clientProjectParts = [
-    report.clientName.trim(),
-    report.taskTitle.trim() || report.projectName.trim(),
-  ].filter(Boolean);
-  const clientProject =
-    clientProjectParts.length > 0
-      ? sanitizePlainTextLine(clientProjectParts.join(' - '))
-      : 'N/A';
+  const resolvedClient =
+    extractClientName(report.clientName, report.technicianName) ||
+    report.clientName.trim() ||
+    extractClientName(report.taskTitle, report.technicianName) ||
+    extractClientName(report.projectName, report.technicianName);
+  const client = resolvedClient
+    ? sanitizePlainTextLine(resolvedClient)
+    : 'N/A';
 
   const sections: ClientReadyReportSection[] = [];
   const rawBlocks = formatted.plainText.split(/\n{2,}/);
@@ -1018,7 +1023,7 @@ export function extractClientReadyReportData(
     preparedBy: sanitizePlainTextLine(
       report.technicianName.trim() || 'Technician'
     ),
-    clientProject,
+    client,
     location: sanitizePlainTextLine(report.siteLocation.trim() || 'N/A'),
     statusLabel: SERVICE_STATUS_LABELS[report.serviceStatus] ?? 'Completed',
     sections,
@@ -1076,18 +1081,18 @@ export function formatReturnVisitFollowUpComment(
     );
   });
 
-  const clientProjectParts = [
-    report.clientName.trim(),
-    report.taskTitle.trim() || report.projectName.trim(),
-  ].filter(Boolean);
-  const clientProject =
-    clientProjectParts.length > 0 ? clientProjectParts.join(' - ') : 'N/A';
+  const resolvedClient =
+    extractClientName(report.clientName, report.technicianName) ||
+    report.clientName.trim() ||
+    extractClientName(report.taskTitle, report.technicianName) ||
+    extractClientName(report.projectName, report.technicianName) ||
+    'N/A';
 
   const headerLines = [
     'FOLLOW-UP / RETURN VISIT REQUIRED:',
     `Date: ${sanitizePlainTextLine(report.serviceDate.trim() || 'N/A')}`,
     `Prepared By: ${sanitizePlainTextLine(report.technicianName.trim() || 'Technician')}`,
-    `Client / Project: ${sanitizePlainTextLine(clientProject)}`,
+    `Client: ${sanitizePlainTextLine(resolvedClient)}`,
     ...(report.siteLocation.trim()
       ? [`Location: ${sanitizePlainTextLine(report.siteLocation.trim())}`]
       : []),
@@ -1120,16 +1125,32 @@ export function formatReturnVisitFollowUpComment(
 }
 
 const GENERIC_SERVICE_LIST_PREFIX_REGEX =
-  /^(?:\[\s*sales\s+opportunity\s*\]\s*)?(?:general\s+service\s+calls?|service\s+calls?)\s*(?:[-–—|:/]+\s*)?/i;
+  /^(?:\[\s*sales\s+opportunity\s*\]\s*)?(?:general\s+service\s+calls?|service\s+calls?|general\s+tasks?)\s*(?:[-–—|:/]+\s*)?/i;
 
-function stripSalesTitleNoise(raw: string, technicianName?: string): string {
-  let s = raw.trim();
+const BARE_GENERIC_LIST_REGEX =
+  /^(?:general\s+service\s+calls?|service\s+calls?|general\s+tasks?)$/i;
+
+/**
+ * Extracts a clean client name from a ClickUp task title or field by stripping
+ * boilerplate prefixes and tags:
+ * - Leading "[Sales Opportunity]"
+ * - Leading "General Service Calls" / "General Service Call" / "Service Call(s)"
+ * - Leading technician name prefixes (e.g. "- Jacky |" or "Jacky -")
+ * - Trailing tags such as "{Service}" or "[Service]"
+ *
+ * Example: "General Service Calls - Jacky | Greg Peet {Service}" -> "Greg Peet"
+ */
+export function extractClientName(
+  taskTitle: string,
+  technicianName?: string
+): string {
+  let s = (taskTitle || '').trim();
   if (!s) return '';
 
   // Remove leading [Sales Opportunity] prefix if present
   s = s.replace(/^\[\s*sales\s+opportunity\s*\]\s*/i, '').trim();
 
-  // Remove leading "General Service Calls" / "General Service Call" / "Service Call(s)" prefix + separators
+  // Remove leading "General Service Calls" / "General Service Call" / "Service Call(s)" + separators
   s = s.replace(GENERIC_SERVICE_LIST_PREFIX_REGEX, '').trim();
 
   // Remove stray leading separators
@@ -1171,11 +1192,11 @@ function stripSalesTitleNoise(raw: string, technicianName?: string): string {
     s = s.replace(techPattern, '').trim();
   }
 
-  // Strip curly-brace tags such as "{Service}", "{Install}", "{Warranty}"
-  s = s.replace(/\s*\{[^}]*\}\s*/g, ' ').trim();
+  // Strip curly-brace and square-bracket tags such as "{Service}", "[Service]", "{Install}"
+  s = s.replace(/\s*(?:\{[^}]*\}|\[[^\]]*\])\s*/g, ' ').trim();
 
   // Ignore bare generic service call labels
-  if (/^(?:general\s+service\s+calls?|service\s+calls?)$/i.test(s)) {
+  if (BARE_GENERIC_LIST_REGEX.test(s)) {
     return '';
   }
 
@@ -1189,9 +1210,25 @@ function stripSalesTitleNoise(raw: string, technicianName?: string): string {
 }
 
 /**
- * Extracts a clean client name for Sales V2 task titles, stripping
- * "[Sales Opportunity]", "General Service Call(s)", leading technician prefixes
- * (e.g. "Jacky |"), and curly-brace tags (e.g. "{Service}").
+ * Resolves the cleaned Client Name when a technician selects a ClickUp task.
+ * Skips generic list/folder names like "General Service Calls" so the client
+ * name is extracted directly from the task title when needed.
+ */
+export function resolveClientNameFromTask(
+  task: Pick<ClickUpTask, 'clientName' | 'name' | 'project'> | null | undefined,
+  technicianName?: string
+): string {
+  if (!task) return '';
+  return (
+    extractClientName(task.clientName ?? '', technicianName) ||
+    extractClientName(task.name ?? '', technicianName) ||
+    extractClientName(task.project ?? '', technicianName) ||
+    ''
+  );
+}
+
+/**
+ * Extracts a clean client name for Sales V2 task titles, reusing extractClientName.
  */
 export function extractCleanSalesClientName(input: {
   clientName?: string;
@@ -1206,7 +1243,7 @@ export function extractCleanSalesClientName(input: {
   ];
 
   for (const raw of candidates) {
-    const cleaned = stripSalesTitleNoise(raw, input.technicianName);
+    const cleaned = extractClientName(raw, input.technicianName);
     if (cleaned) return cleaned;
   }
 

@@ -74,15 +74,15 @@ function writeStoredPresets(presets: string[]): void {
 }
 
 function buildDefaultSubject(clientReport: ClientReadyReportData): string {
-  const projectPart =
-    clientReport.clientProject && clientReport.clientProject !== 'N/A'
-      ? clientReport.clientProject
+  const clientPart =
+    clientReport.client && clientReport.client !== 'N/A'
+      ? clientReport.client
       : 'Field Visit';
   const datePart =
     clientReport.date && clientReport.date !== 'N/A'
       ? ` (${clientReport.date})`
       : '';
-  return `Service Report - ${projectPart}${datePart}`;
+  return `Service Report - ${clientPart}${datePart}`;
 }
 
 export function EmailReportPanel({

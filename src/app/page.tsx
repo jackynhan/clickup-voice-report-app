@@ -772,7 +772,8 @@ export default function HomePage() {
   }, [tasksState.tasks, sessionPostedTaskIds]);
 
   const hasDraftContent = Boolean(
-    report.taskTitle.trim() ||
+    report.clientName.trim() ||
+      report.taskTitle.trim() ||
       report.rawTranscript?.trim() ||
       report.summaryNotesMarkdown.trim() ||
       report.photos.length > 0

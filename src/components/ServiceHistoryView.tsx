@@ -291,7 +291,7 @@ export function ServiceHistoryView({
                 </div>
 
                 <h3 className="mt-2 text-base font-semibold text-slate-900">
-                  {report.taskTitle || 'Untitled Service Visit'}
+                  {report.clientName || report.taskTitle || 'Untitled Service Visit'}
                 </h3>
 
                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">

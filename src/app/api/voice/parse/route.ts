@@ -100,7 +100,7 @@ function stripExistingMarkdownScaffolding(raw: string): string {
       continue;
     }
     if (
-      /^\*\s+\*\*(?:Date|Time|Prepared By|Client\s*\/\s*Project|Location):\*\*/i.test(
+      /^\*\s+\*\*(?:Date|Time|Prepared By|Client(?:\s*\/\s*Project)?|Location):\*\*/i.test(
         trimmed
       )
     ) {
@@ -1099,9 +1099,7 @@ export async function POST(request: NextRequest) {
   const contextLines = [
     `Reference Date (use ONLY if the story mentions relative dates like "today" or "yesterday"; otherwise return null for unmentioned date/time): ${referenceDate}`,
     ctx?.technicianName ? `Prepared By: ${ctx.technicianName}` : '',
-    ctx?.clientName || ctx?.taskTitle
-      ? `Client / Project: ${[ctx?.clientName, ctx?.taskTitle].filter(Boolean).join(' - ')}`
-      : '',
+    ctx?.clientName ? `Client: ${ctx.clientName}` : '',
     ctx?.siteLocation ? `Location: ${ctx.siteLocation}` : '',
     ctx?.serviceStatus ? `Current Service Status: ${ctx.serviceStatus}` : '',
   ]

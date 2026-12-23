@@ -4,7 +4,6 @@ import {
   Building2,
   Calendar,
   Clock,
-  FolderKanban,
   MapPin,
   Minus,
   Plus,
@@ -92,10 +91,10 @@ export function InputConfirmationCard({
             id="context-card-heading"
             className="text-base font-bold text-slate-900"
           >
-            1. Job Context & Time Tracked
+            1. Job Context &amp; Time Tracked
           </h2>
           <p className="text-xs text-slate-500">
-            Confirm pre-filled ClickUp task details and on-site work duration.
+            Confirm client, site address, and on-site work duration.
           </p>
         </div>
 
@@ -111,24 +110,6 @@ export function InputConfirmationCard({
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-        {/* Task Title */}
-        <div className="sm:col-span-2">
-          <label
-            htmlFor="field-task-title"
-            className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500"
-          >
-            Task / Service Title
-          </label>
-          <input
-            id="field-task-title"
-            type="text"
-            value={report.taskTitle}
-            onChange={(e) => onChange({ taskTitle: e.target.value })}
-            placeholder="e.g. Boardroom 18F — Q-SYS DSP Echo & HDMI Matrix Check"
-            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-          />
-        </div>
-
         {/* Client Name */}
         <div>
           <label
@@ -144,56 +125,7 @@ export function InputConfirmationCard({
             value={report.clientName}
             onChange={(e) => onChange({ clientName: e.target.value })}
             placeholder="Client / Company Name"
-            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-          />
-        </div>
-
-        {/* Project / List */}
-        <div>
-          <label
-            htmlFor="field-project-name"
-            className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500"
-          >
-            <FolderKanban className="h-3.5 w-3.5 text-slate-400" />
-            Project / ClickUp List
-          </label>
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              id="field-project-name"
-              type="text"
-              value={report.projectName}
-              onChange={(e) => onChange({ projectName: e.target.value })}
-              placeholder="Project"
-              className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-            />
-            <input
-              id="field-list-name"
-              type="text"
-              value={report.listName}
-              onChange={(e) => onChange({ listName: e.target.value })}
-              placeholder="List"
-              aria-label="ClickUp list name"
-              className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-            />
-          </div>
-        </div>
-
-        {/* Site Location */}
-        <div>
-          <label
-            htmlFor="field-site-location"
-            className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500"
-          >
-            <MapPin className="h-3.5 w-3.5 text-slate-400" />
-            Location (Full Site Address + Postal Code)
-          </label>
-          <input
-            id="field-site-location"
-            type="text"
-            value={report.siteLocation}
-            onChange={(e) => onChange({ siteLocation: e.target.value })}
-            placeholder="Full site address including postal code"
-            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
           />
         </div>
 
@@ -212,6 +144,25 @@ export function InputConfirmationCard({
             value={report.technicianName}
             onChange={(e) => onChange({ technicianName: e.target.value })}
             placeholder="e.g., Jacky"
+            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          />
+        </div>
+
+        {/* Site Location */}
+        <div className="sm:col-span-2">
+          <label
+            htmlFor="field-site-location"
+            className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500"
+          >
+            <MapPin className="h-3.5 w-3.5 text-slate-400" />
+            Location (Full Site Address + Postal Code)
+          </label>
+          <input
+            id="field-site-location"
+            type="text"
+            value={report.siteLocation}
+            onChange={(e) => onChange({ siteLocation: e.target.value })}
+            placeholder="Full site address including postal code"
             className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
           />
         </div>

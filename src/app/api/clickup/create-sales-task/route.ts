@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { resolveClickUpToken } from '@/lib/clickupAuth';
 import {
   buildCleanSalesTaskTitle,
+  extractCleanSalesClientName,
   getClickUpTaskUrl,
   sanitizeClickUpCommentText,
   sanitizePlainTextLine,
@@ -144,17 +145,15 @@ export async function POST(request: NextRequest) {
       apiToken
     );
 
-    const clientProjectParts = [
-      String(body.clientName ?? '').trim(),
-      String(body.taskTitle ?? '').trim() || String(body.projectName ?? '').trim(),
-    ].filter(Boolean);
-    const clientProject =
-      clientProjectParts.length > 0
-        ? sanitizePlainTextLine(clientProjectParts.join(' - '))
-        : 'Service Client';
+    const cleanClient = extractCleanSalesClientName({
+      clientName: body.clientName,
+      taskTitle: body.taskTitle,
+      projectName: body.projectName,
+      technicianName: body.technicianName,
+    });
 
     const taskName = buildCleanSalesTaskTitle({
-      clientName: body.clientName,
+      clientName: cleanClient,
       taskTitle: body.taskTitle,
       projectName: body.projectName,
       technicianName: body.technicianName,
@@ -174,7 +173,7 @@ export async function POST(request: NextRequest) {
 
     const headerLines = [
       'SALES OPPORTUNITY / UPGRADE RECOMMENDATION',
-      `Client / Project: ${clientProject}`,
+      `Client: ${cleanClient}`,
       `Location: ${sanitizePlainTextLine(String(body.siteLocation ?? '').trim() || 'N/A')}`,
       `Service Date: ${sanitizePlainTextLine(String(body.serviceDate ?? '').trim() || 'N/A')}`,
       `Reported By: ${sanitizePlainTextLine(String(body.technicianName ?? '').trim() || 'Technician')}`,

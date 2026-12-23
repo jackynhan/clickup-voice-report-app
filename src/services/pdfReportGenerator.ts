@@ -2,7 +2,10 @@
 
 import { jsPDF } from 'jspdf';
 import { isPdfAttachment } from '@/lib/imageCompression';
-import { extractClientReadyReportData } from '@/services/reportFormatter';
+import {
+  extractClientName,
+  extractClientReadyReportData,
+} from '@/services/reportFormatter';
 import type { PhotoAttachment, ServiceReport } from '@/types';
 
 const COMPANY_NAME = 'Intersystem Controls Inc.';
@@ -114,8 +117,8 @@ async function preparePhotoForPdf(
 function buildPdfFileName(report: ServiceReport): string {
   const rawSlugSource =
     report.clientName.trim() ||
-    report.taskTitle.trim() ||
-    report.projectName.trim() ||
+    extractClientName(report.taskTitle, report.technicianName) ||
+    extractClientName(report.projectName, report.technicianName) ||
     'visit';
   const slug = rawSlugSource
     .replace(/[^a-zA-Z0-9]+/g, '-')
@@ -282,7 +285,7 @@ export async function generateClientReadyServiceReportPdf(
   const colGap = 18;
   const halfW = (contentWidth - colGap - 28) / 2;
   const clientLines = doc.splitTextToSize(
-    data.clientProject,
+    data.client,
     contentWidth - 28
   ) as string[];
   const locationLines = doc.splitTextToSize(
@@ -327,7 +330,7 @@ export async function generateClientReadyServiceReportPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(...slate500);
-  doc.text('CLIENT / PROJECT', leftX, metaY);
+  doc.text('CLIENT', leftX, metaY);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(...slate900);
