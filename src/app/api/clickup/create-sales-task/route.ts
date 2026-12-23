@@ -215,10 +215,14 @@ export async function POST(request: NextRequest) {
       descriptionBlocks.join('\n\n')
     );
 
+    const dueDateMs = Date.now() + 3 * 24 * 60 * 60 * 1000;
+
     const createPayload: Record<string, unknown> = {
       name: taskName,
       description,
       status: DEFAULT_SALES_TASK_STATUS,
+      due_date: dueDateMs,
+      due_date_time: false,
     };
     if (clickUpAssigneeId !== null) {
       createPayload.assignees = [clickUpAssigneeId];
@@ -310,6 +314,7 @@ export async function POST(request: NextRequest) {
         listId: targetList.listId,
         listName: targetList.listName,
         assignedUserId: clickUpAssigneeId,
+        dueDateMs,
         linkedOriginalTask,
       },
       { status: 200 }
