@@ -632,8 +632,13 @@ export default function HomePage() {
               ? parsed.suggestedDurationMinutes
               : prev.workDurationMinutes;
 
+        const aiProjectName = parsed.projectName?.trim() || '';
+
         return {
           ...prev,
+          // Keep ClickUp-derived / technician-edited clientName locked during AI summarization
+          clientName: prev.clientName,
+          ...(aiProjectName ? { projectName: aiProjectName } : {}),
           ...(parsed.serviceDate ? { serviceDate: parsed.serviceDate } : {}),
           ...(extractedStart24 ? { startTime: nextStartTime } : {}),
           ...(extractedEnd24 ? { endTime: nextEndTime } : {}),
@@ -651,6 +656,7 @@ export default function HomePage() {
       });
 
       const counts = [
+        parsed.projectName?.trim() ? `Project: ${parsed.projectName.trim()}` : '',
         parsed.serviceDate ? parsed.serviceDate : '',
         parsed.startTime || parsed.endTime
           ? [parsed.startTime, parsed.endTime].filter(Boolean).join(' - ')
@@ -933,17 +939,7 @@ export default function HomePage() {
               rawTranscript={report.rawTranscript || ''}
               summaryNotesMarkdown={report.summaryNotesMarkdown}
               structuredDraft={report.structuredDraft}
-              taskContext={{
-                taskTitle: report.taskTitle,
-                clientName: report.clientName,
-                projectName: report.projectName,
-                siteLocation: report.siteLocation,
-                technicianName: report.technicianName,
-                serviceDate: report.serviceDate,
-                startTime: report.startTime,
-                endTime: report.endTime,
-                serviceStatus: report.serviceStatus,
-              }}
+              clientName={report.clientName}
               onRawTranscriptChange={(rawTranscript) =>
                 updateReport({ rawTranscript })
               }

@@ -118,7 +118,6 @@ function buildPdfFileName(report: ServiceReport): string {
   const rawSlugSource =
     report.clientName.trim() ||
     extractClientName(report.taskTitle, report.technicianName) ||
-    extractClientName(report.projectName, report.technicianName) ||
     'visit';
   const slug = rawSlugSource
     .replace(/[^a-zA-Z0-9]+/g, '-')
@@ -285,7 +284,7 @@ export async function generateClientReadyServiceReportPdf(
   const colGap = 18;
   const halfW = (contentWidth - colGap - 28) / 2;
   const clientLines = doc.splitTextToSize(
-    data.client,
+    data.clientProject,
     contentWidth - 28
   ) as string[];
   const locationLines = doc.splitTextToSize(
@@ -330,7 +329,7 @@ export async function generateClientReadyServiceReportPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(...slate500);
-  doc.text('CLIENT', leftX, metaY);
+  doc.text('CLIENT / PROJECT', leftX, metaY);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(...slate900);

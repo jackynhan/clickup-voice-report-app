@@ -183,17 +183,9 @@ export interface FormattedReportOutput {
 
 export interface VoiceParseRequest {
   transcript: string;
-  lang?: string;
+  clientName?: string;
   taskContext?: {
-    taskTitle?: string;
     clientName?: string;
-    projectName?: string;
-    siteLocation?: string;
-    technicianName?: string;
-    serviceDate?: string;
-    startTime?: string;
-    endTime?: string;
-    serviceStatus?: ServiceStatus;
   };
 }
 
@@ -207,6 +199,7 @@ export interface ParsedFollowUpItem {
 export interface VoiceParseResponse {
   provider: 'gemini' | 'openai' | 'heuristic';
   modelUsed?: string;
+  projectName?: string;
   serviceDate: string | null;
   startTime: string | null; // 12-hour format e.g. "2:00 PM"
   endTime: string | null; // 12-hour format e.g. "3:30 PM"

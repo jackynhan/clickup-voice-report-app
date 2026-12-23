@@ -75,8 +75,8 @@ function writeStoredPresets(presets: string[]): void {
 
 function buildDefaultSubject(clientReport: ClientReadyReportData): string {
   const clientPart =
-    clientReport.client && clientReport.client !== 'N/A'
-      ? clientReport.client
+    clientReport.clientProject && clientReport.clientProject !== 'N/A'
+      ? clientReport.clientProject
       : 'Field Visit';
   const datePart =
     clientReport.date && clientReport.date !== 'N/A'

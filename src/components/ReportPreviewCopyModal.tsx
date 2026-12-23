@@ -1125,9 +1125,11 @@ export function ReportPreviewCopyModal({
                 </div>
                 <div className="flex gap-1.5 sm:col-span-2">
                   <dt className="shrink-0 font-semibold text-slate-500">
-                    Client:
+                    Client / Project:
                   </dt>
-                  <dd className="text-slate-900">{clientReport.client}</dd>
+                  <dd className="text-slate-900">
+                    {clientReport.clientProject}
+                  </dd>
                 </div>
                 <div className="flex gap-1.5 sm:col-span-2">
                   <dt className="shrink-0 font-semibold text-slate-500">

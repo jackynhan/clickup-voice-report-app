@@ -260,7 +260,7 @@ export function createEmptyReport(
     taskCustomId: task?.customId,
     ...(resolvedTaskUrl ? { taskUrl: resolvedTaskUrl } : {}),
     taskTitle: task?.name ?? '',
-    projectName: task?.project ?? '',
+    projectName: '',
     listName: task?.listName ?? '',
     clientName: resolvedClientName,
     siteLocation: task?.siteLocation ?? '',
@@ -580,7 +580,7 @@ export function sanitizePlainTextLine(input: string): string {
     .replace(/\*/g, '')
     .replace(/^\s*-{3,}\s*$/gm, '')
     .replace(/-{3,}/g, '-')
-    .replace(/[–—]/g, '-')
+    .replace(/—/g, '-')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
@@ -614,6 +614,36 @@ export function sanitizeClickUpCommentText(raw: string): string {
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+export function formatClientProjectHeader(
+  report: Pick<
+    ServiceReport,
+    'clientName' | 'projectName' | 'taskTitle' | 'technicianName'
+  >
+): {
+  client: string;
+  project: string;
+  combined: string;
+} {
+  const resolvedClient =
+    extractClientName(report.clientName, report.technicianName) ||
+    report.clientName.trim() ||
+    extractClientName(report.taskTitle, report.technicianName);
+  const client = resolvedClient ? sanitizePlainTextLine(resolvedClient) : '';
+  const project = report.projectName.trim()
+    ? sanitizePlainTextLine(report.projectName.trim())
+    : '';
+  const combined =
+    client && project
+      ? `${client} – ${project}`
+      : client || project || 'N/A';
+
+  return {
+    client: client || 'N/A',
+    project,
+    combined,
+  };
 }
 
 const HANDOVER_LABEL_REGEX =
@@ -666,12 +696,7 @@ export function formatServiceReport(
       ? `${start12} - ${end12}`
       : start12 || end12 || 'N/A';
 
-  const resolvedClient =
-    extractClientName(report.clientName, report.technicianName) ||
-    report.clientName.trim() ||
-    extractClientName(report.taskTitle, report.technicianName) ||
-    extractClientName(report.projectName, report.technicianName);
-  const clientLine = resolvedClient || 'N/A';
+  const { combined: clientProjectLine } = formatClientProjectHeader(report);
 
   const locationLine = report.siteLocation.trim() || 'N/A';
   const preparedBy = report.technicianName.trim() || 'Technician';
@@ -687,7 +712,7 @@ export function formatServiceReport(
       `* **Date:** ${dateLine}`,
       `* **Time:** ${timeRange}`,
       `* **Prepared By:** ${preparedBy}`,
-      `* **Client:** ${clientLine}`,
+      `* **Client / Project:** ${clientProjectLine}`,
       `* **Location:** ${locationLine}`,
     ].join('\n')
   );
@@ -698,7 +723,7 @@ export function formatServiceReport(
       `Date: ${sanitizePlainTextLine(dateLine)}`,
       `Time: ${sanitizePlainTextLine(plainTimeRange)}`,
       `Prepared By: ${sanitizePlainTextLine(preparedBy)}`,
-      `Client: ${sanitizePlainTextLine(clientLine)}`,
+      `Client / Project: ${sanitizePlainTextLine(clientProjectLine)}`,
       `Location: ${sanitizePlainTextLine(locationLine)}`,
     ].join('\n')
   );
@@ -945,6 +970,8 @@ export interface ClientReadyReportData {
   time12Hour: string;
   preparedBy: string;
   client: string;
+  project: string;
+  clientProject: string;
   location: string;
   statusLabel: string;
   sections: ClientReadyReportSection[];
@@ -993,14 +1020,11 @@ export function extractClientReadyReportData(
   const time12Hour =
     start12 && end12 ? `${start12} - ${end12}` : start12 || end12 || 'N/A';
 
-  const resolvedClient =
-    extractClientName(report.clientName, report.technicianName) ||
-    report.clientName.trim() ||
-    extractClientName(report.taskTitle, report.technicianName) ||
-    extractClientName(report.projectName, report.technicianName);
-  const client = resolvedClient
-    ? sanitizePlainTextLine(resolvedClient)
-    : 'N/A';
+  const {
+    client,
+    project,
+    combined: clientProject,
+  } = formatClientProjectHeader(report);
 
   const sections: ClientReadyReportSection[] = [];
   const rawBlocks = formatted.plainText.split(/\n{2,}/);
@@ -1031,6 +1055,8 @@ export function extractClientReadyReportData(
       report.technicianName.trim() || 'Technician'
     ),
     client,
+    project,
+    clientProject,
     location: sanitizePlainTextLine(report.siteLocation.trim() || 'N/A'),
     statusLabel:
       SERVICE_STATUS_LABELS[normalizeServiceStatus(report.serviceStatus)],
@@ -1089,18 +1115,13 @@ export function formatReturnVisitFollowUpComment(
     );
   });
 
-  const resolvedClient =
-    extractClientName(report.clientName, report.technicianName) ||
-    report.clientName.trim() ||
-    extractClientName(report.taskTitle, report.technicianName) ||
-    extractClientName(report.projectName, report.technicianName) ||
-    'N/A';
+  const { combined: clientProjectLine } = formatClientProjectHeader(report);
 
   const headerLines = [
     'FOLLOW-UP / RETURN VISIT REQUIRED:',
     `Date: ${sanitizePlainTextLine(report.serviceDate.trim() || 'N/A')}`,
     `Prepared By: ${sanitizePlainTextLine(report.technicianName.trim() || 'Technician')}`,
-    `Client: ${sanitizePlainTextLine(resolvedClient)}`,
+    `Client / Project: ${sanitizePlainTextLine(clientProjectLine)}`,
     ...(report.siteLocation.trim()
       ? [`Location: ${sanitizePlainTextLine(report.siteLocation.trim())}`]
       : []),
@@ -1244,11 +1265,7 @@ export function extractCleanSalesClientName(input: {
   projectName?: string;
   technicianName?: string;
 }): string {
-  const candidates = [
-    input.clientName ?? '',
-    input.taskTitle ?? '',
-    input.projectName ?? '',
-  ];
+  const candidates = [input.clientName ?? '', input.taskTitle ?? ''];
 
   for (const raw of candidates) {
     const cleaned = extractClientName(raw, input.technicianName);

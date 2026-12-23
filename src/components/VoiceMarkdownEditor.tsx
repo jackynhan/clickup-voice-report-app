@@ -24,7 +24,6 @@ import { useVoiceDictation } from '@/hooks/useVoiceDictation';
 import { cn } from '@/lib/cn';
 import { buildStructuredDraftMarkdown } from '@/services/reportFormatter';
 import type {
-  ServiceStatus,
   StructuredReportDraft,
   VoiceParseResponse,
 } from '@/types';
@@ -33,17 +32,7 @@ interface VoiceMarkdownEditorProps {
   rawTranscript: string;
   summaryNotesMarkdown: string;
   structuredDraft?: StructuredReportDraft;
-  taskContext: {
-    taskTitle: string;
-    clientName: string;
-    projectName: string;
-    siteLocation: string;
-    technicianName: string;
-    serviceDate: string;
-    startTime: string;
-    endTime: string;
-    serviceStatus: ServiceStatus;
-  };
+  clientName: string;
   onRawTranscriptChange: (transcript: string) => void;
   onMarkdownChange: (nextMarkdown: string) => void;
   onStructuredDraftChange: (
@@ -56,6 +45,37 @@ interface VoiceMarkdownEditorProps {
 const SAMPLE_WHOLE_STORY =
   'On December 21, 2026 from 2:00 PM to 3:30 PM, arrived at the 18th Floor Boardroom where the client reported noticeable far-end echo during Microsoft Teams meetings and intermittent 2-second black screens when connecting laptops via the table USB-C cable. Inspected the Q-SYS DSP configuration and HDMI matrix, finding that the Q-SYS AEC reference routing was misconfigured and the under-table USB-C connector was loose, causing intermittent signal drops. Reconfigured the Q-SYS AEC reference routing, used two Cat6 patch cables to replace damaged rack jumpers, re-seated and strain-relieved the under-table USB-C connection, and ran two test Microsoft Teams calls with client IT confirming echo was eliminated and video remained stable. Completed operational handover with the client. For follow-up, ask Daniel to schedule a return visit to re-pull the under-table cabling and update the system schematic. Also recommend quoting 1 replacement 3m active USB-C cable and 1 Shure MXA920 ceiling array microphone upgrade.';
 
+const MAX_CLIENT_PARSE_CACHE = 20;
+const clientParseCache = new Map<string, VoiceParseResponse>();
+
+/**
+ * Deterministic 64-bit dual-FNV-1a hash of the normalized transcript + clientName
+ * so unchanged stories reuse cached AI summaries with zero extra Gemini calls.
+ */
+function hashTranscriptKey(transcript: string, clientName: string): string {
+  const input = `${clientName.trim().toLowerCase()}\u0000${transcript.trim()}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}:${input.length}`;
+}
+
+function storeCachedParseResult(key: string, value: VoiceParseResponse): void {
+  if (clientParseCache.size >= MAX_CLIENT_PARSE_CACHE) {
+    const oldestKey = clientParseCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      clientParseCache.delete(oldestKey);
+    }
+  }
+  clientParseCache.set(key, value);
+}
+
 function formatTimer(seconds: number): string {
   const m = String(Math.floor(seconds / 60)).padStart(2, '0');
   const s = String(seconds % 60).padStart(2, '0');
@@ -66,7 +86,7 @@ export function VoiceMarkdownEditor({
   rawTranscript,
   summaryNotesMarkdown,
   structuredDraft,
-  taskContext,
+  clientName,
   onRawTranscriptChange,
   onMarkdownChange,
   onStructuredDraftChange,
@@ -79,7 +99,7 @@ export function VoiceMarkdownEditor({
   const [parseError, setParseError] = useState<string | null>(null);
   const [lastParseResult, setLastParseResult] =
     useState<VoiceParseResponse | null>(null);
-  const [lastSummarizedStory, setLastSummarizedStory] = useState<string>('');
+  const [lastSummarizedHash, setLastSummarizedHash] = useState<string>('');
   const [newEquipmentInput, setNewEquipmentInput] = useState<string>('');
 
   const markdownRef = useRef<HTMLTextAreaElement | null>(null);
@@ -113,8 +133,23 @@ export function VoiceMarkdownEditor({
       dictation.stopListening();
     }
 
-    setParsing(true);
     setParseError(null);
+
+    const trimmedClientName = clientName.trim();
+    const transcriptHash = hashTranscriptKey(story, trimmedClientName);
+    const cached = clientParseCache.get(transcriptHash);
+    if (cached) {
+      setLastParseResult({
+        ...cached,
+        notice: cached.notice || 'Reused cached summary (transcript unchanged).',
+      });
+      setLastSummarizedHash(transcriptHash);
+      onAutoFillFromSummary(cached);
+      setViewMode('fields');
+      return;
+    }
+
+    setParsing(true);
 
     try {
       const response = await fetch('/api/voice/parse', {
@@ -122,7 +157,7 @@ export function VoiceMarkdownEditor({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           transcript: story,
-          taskContext,
+          ...(trimmedClientName ? { clientName: trimmedClientName } : {}),
         }),
       });
 
@@ -134,8 +169,11 @@ export function VoiceMarkdownEditor({
       }
 
       const data = (await response.json()) as VoiceParseResponse;
+      if (data.provider !== 'heuristic') {
+        storeCachedParseResult(transcriptHash, data);
+      }
       setLastParseResult(data);
-      setLastSummarizedStory(story);
+      setLastSummarizedHash(transcriptHash);
       onAutoFillFromSummary(data);
       setViewMode('fields');
     } catch (err) {
@@ -223,7 +261,9 @@ export function VoiceMarkdownEditor({
   };
 
   const isUpToDate = Boolean(
-    lastSummarizedStory && rawTranscript.trim() === lastSummarizedStory
+    lastSummarizedHash &&
+      rawTranscript.trim() &&
+      hashTranscriptKey(rawTranscript, clientName) === lastSummarizedHash
   );
 
   const hasStructuredContent = Boolean(

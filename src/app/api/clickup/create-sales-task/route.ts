@@ -148,14 +148,14 @@ export async function POST(request: NextRequest) {
     const cleanClient = extractCleanSalesClientName({
       clientName: body.clientName,
       taskTitle: body.taskTitle,
-      projectName: body.projectName,
       technicianName: body.technicianName,
     });
+
+    const cleanProject = sanitizePlainTextLine(String(body.projectName ?? '').trim());
 
     const taskName = buildCleanSalesTaskTitle({
       clientName: cleanClient,
       taskTitle: body.taskTitle,
-      projectName: body.projectName,
       technicianName: body.technicianName,
       firstSummaryTitle: salesFollowUps[0]?.title || 'System Upgrade',
       additionalCount: Math.max(0, salesFollowUps.length - 1),
@@ -174,6 +174,7 @@ export async function POST(request: NextRequest) {
     const headerLines = [
       'SALES OPPORTUNITY / UPGRADE RECOMMENDATION',
       `Client: ${cleanClient}`,
+      ...(cleanProject ? [`Project: ${cleanProject}`] : []),
       `Location: ${sanitizePlainTextLine(String(body.siteLocation ?? '').trim() || 'N/A')}`,
       `Service Date: ${sanitizePlainTextLine(String(body.serviceDate ?? '').trim() || 'N/A')}`,
       `Reported By: ${sanitizePlainTextLine(String(body.technicianName ?? '').trim() || 'Technician')}`,

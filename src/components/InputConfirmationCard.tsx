@@ -4,6 +4,7 @@ import {
   Building2,
   Calendar,
   Clock,
+  FolderKanban,
   MapPin,
   Minus,
   Plus,
@@ -85,7 +86,7 @@ export function InputConfirmationCard({
             1. Job Context &amp; Time Tracked
           </h2>
           <p className="text-xs text-slate-500">
-            Confirm client, site address, and on-site work duration.
+            Confirm client, project scope, site address, and on-site work duration.
           </p>
         </div>
 
@@ -135,6 +136,28 @@ export function InputConfirmationCard({
             value={report.technicianName}
             onChange={(e) => onChange({ technicianName: e.target.value })}
             placeholder="e.g., Jacky"
+            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          />
+        </div>
+
+        {/* Project Name (AI-generated from story, editable) */}
+        <div className="sm:col-span-2">
+          <label
+            htmlFor="field-project-name"
+            className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500"
+          >
+            <FolderKanban className="h-3.5 w-3.5 text-slate-400" />
+            Project Name
+            <span className="font-normal normal-case text-slate-400">
+              (AI-generated from visit story)
+            </span>
+          </label>
+          <input
+            id="field-project-name"
+            type="text"
+            value={report.projectName}
+            onChange={(e) => onChange({ projectName: e.target.value })}
+            placeholder="e.g., Basement Theatre, Gym & Master Bedroom AV"
             className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
           />
         </div>
