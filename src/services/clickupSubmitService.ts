@@ -272,6 +272,7 @@ export async function createSalesV2TaskRequest(params: {
   salesFollowUps: FollowUpItem[];
   backgroundFindings?: string[];
   clickupApiToken?: string;
+  assigneeClickUpUserId?: string | number;
 }): Promise<{ ok: boolean; salesTask?: SalesTaskCreatedInfo; error?: string }> {
   try {
     const response = await fetch('/api/clickup/create-sales-task', {
@@ -282,6 +283,7 @@ export async function createSalesV2TaskRequest(params: {
       body: JSON.stringify({
         originalTaskId: params.report.taskId,
         originalTaskUrl: params.report.taskUrl,
+        assigneeClickUpUserId: params.assigneeClickUpUserId,
         clientName: params.report.clientName,
         projectName: params.report.projectName,
         taskTitle: params.report.taskTitle,

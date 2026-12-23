@@ -1139,6 +1139,7 @@ export default function HomePage() {
         clickupApiToken={activeUser.clickupApiToken}
         senderEmail={activeUser.email}
         activeUserId={activeUser.id}
+        activeClickUpUserId={activeUser.clickupUserId}
         isOnline={offlineQueue.isOnline}
         autoSaveOnCopy={modalAutoSave}
         onClose={() => setPreviewModalReport(null)}

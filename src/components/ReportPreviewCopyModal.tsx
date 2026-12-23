@@ -55,6 +55,7 @@ interface ReportPreviewCopyModalProps {
   clickupApiToken?: string;
   senderEmail?: string;
   activeUserId?: string;
+  activeClickUpUserId?: string;
   isOnline?: boolean;
   autoSaveOnCopy?: boolean;
   onClose: () => void;
@@ -112,6 +113,7 @@ export function ReportPreviewCopyModal({
   clickupApiToken,
   senderEmail,
   activeUserId = 'jacky',
+  activeClickUpUserId,
   isOnline = true,
   autoSaveOnCopy = true,
   onClose,
@@ -305,6 +307,7 @@ export function ReportPreviewCopyModal({
         salesFollowUps,
         backgroundFindings,
         clickupApiToken,
+        assigneeClickUpUserId: activeClickUpUserId,
       });
 
       if (!res.ok || !res.salesTask) {
@@ -511,6 +514,7 @@ export function ReportPreviewCopyModal({
           salesFollowUps,
           backgroundFindings,
           clickupApiToken,
+          assigneeClickUpUserId: activeClickUpUserId,
         });
         if (salesRes.ok && salesRes.salesTask) {
           createdSalesTaskInfo = salesRes.salesTask;

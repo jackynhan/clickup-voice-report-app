@@ -1119,3 +1119,137 @@ export function formatReturnVisitFollowUpComment(
   );
 }
 
+const GENERIC_SERVICE_LIST_PREFIX_REGEX =
+  /^(?:\[\s*sales\s+opportunity\s*\]\s*)?(?:general\s+service\s+calls?|service\s+calls?)\s*(?:[-–—|:/]+\s*)?/i;
+
+function stripSalesTitleNoise(raw: string, technicianName?: string): string {
+  let s = raw.trim();
+  if (!s) return '';
+
+  // Remove leading [Sales Opportunity] prefix if present
+  s = s.replace(/^\[\s*sales\s+opportunity\s*\]\s*/i, '').trim();
+
+  // Remove leading "General Service Calls" / "General Service Call" / "Service Call(s)" prefix + separators
+  s = s.replace(GENERIC_SERVICE_LIST_PREFIX_REGEX, '').trim();
+
+  // Remove stray leading separators
+  s = s.replace(/^[-–—|:/]+\s*/, '').trim();
+
+  // Strip pipe-delimited technician/prefix segment like "Jacky | Greg Peet {Service}"
+  if (s.includes('|')) {
+    const pipeParts = s
+      .split('|')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (pipeParts.length >= 2) {
+      const left = pipeParts[0] ?? '';
+      const techFirst = (technicianName || '').trim().split(/\s+/)[0] || '';
+      const leftLooksLikeTechOrPrefix =
+        (techFirst.length >= 2 &&
+          new RegExp(`^${escapeRegExp(techFirst)}(?:\\s+\\w+)?$`, 'i').test(
+            left
+          )) ||
+        /^(?:general\s+service\s+calls?|service\s+calls?|[A-Za-z]{2,18})$/i.test(
+          left
+        );
+      if (leftLooksLikeTechOrPrefix) {
+        s = pipeParts.slice(1).join(' - ').trim();
+      }
+    }
+  }
+
+  // Strip leading technician name followed by separator (e.g. "Jacky - Greg Peet" or "Jacky — Greg Peet")
+  const techFull = (technicianName || '').trim();
+  const techFirst = techFull.split(/\s+/)[0] || '';
+  for (const techCandidate of [techFull, techFirst].filter(
+    (t) => t.length >= 2
+  )) {
+    const techPattern = new RegExp(
+      `^${escapeRegExp(techCandidate)}\\s*[-–—|:/]+\\s*`,
+      'i'
+    );
+    s = s.replace(techPattern, '').trim();
+  }
+
+  // Strip curly-brace tags such as "{Service}", "{Install}", "{Warranty}"
+  s = s.replace(/\s*\{[^}]*\}\s*/g, ' ').trim();
+
+  // Ignore bare generic service call labels
+  if (/^(?:general\s+service\s+calls?|service\s+calls?)$/i.test(s)) {
+    return '';
+  }
+
+  s = s
+    .replace(/^[-–—|:/]+\s*/, '')
+    .replace(/\s*[-–—|:/]+$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  return sanitizePlainTextLine(s);
+}
+
+/**
+ * Extracts a clean client name for Sales V2 task titles, stripping
+ * "[Sales Opportunity]", "General Service Call(s)", leading technician prefixes
+ * (e.g. "Jacky |"), and curly-brace tags (e.g. "{Service}").
+ */
+export function extractCleanSalesClientName(input: {
+  clientName?: string;
+  taskTitle?: string;
+  projectName?: string;
+  technicianName?: string;
+}): string {
+  const candidates = [
+    input.clientName ?? '',
+    input.taskTitle ?? '',
+    input.projectName ?? '',
+  ];
+
+  for (const raw of candidates) {
+    const cleaned = stripSalesTitleNoise(raw, input.technicianName);
+    if (cleaned) return cleaned;
+  }
+
+  return 'Service Client';
+}
+
+/**
+ * Formats a clean Sales V2 task title: "{Client Name} - {Short Summary}"
+ * with no "[Sales Opportunity]", "General Service Calls", technician prefix, or "{Service}" tag.
+ */
+export function buildCleanSalesTaskTitle(input: {
+  clientName?: string;
+  taskTitle?: string;
+  projectName?: string;
+  technicianName?: string;
+  firstSummaryTitle: string;
+  additionalCount?: number;
+}): string {
+  const cleanClient = extractCleanSalesClientName(input);
+  let shortSummary = sanitizePlainTextLine(
+    input.firstSummaryTitle
+      .replace(/^\[\s*sales\s+opportunity\s*\]\s*/i, '')
+      .trim() || 'System Upgrade'
+  );
+
+  // Avoid duplicating the client name if already at the start of the summary
+  if (cleanClient && cleanClient !== 'Service Client') {
+    const dupPrefix = new RegExp(
+      `^${escapeRegExp(cleanClient)}\\s*[-–—|:/]+\\s*`,
+      'i'
+    );
+    const stripped = shortSummary.replace(dupPrefix, '').trim();
+    if (stripped) shortSummary = stripped;
+  }
+
+  const extra = input.additionalCount ?? 0;
+  const summaryLabel =
+    extra > 0 ? `${shortSummary} (+${extra} more)` : shortSummary;
+
+  return sanitizePlainTextLine(`${cleanClient} - ${summaryLabel}`).slice(
+    0,
+    180
+  );
+}
+
+

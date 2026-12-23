@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveClickUpToken } from '@/lib/clickupAuth';
 import {
+  buildCleanSalesTaskTitle,
   getClickUpTaskUrl,
   sanitizeClickUpCommentText,
   sanitizePlainTextLine,
@@ -26,6 +27,7 @@ interface SalesFollowUpInput {
 interface CreateSalesTaskBody {
   originalTaskId?: string | null;
   originalTaskUrl?: string | null;
+  assigneeClickUpUserId?: string | number | null;
   clientName?: string;
   projectName?: string;
   taskTitle?: string;
@@ -40,6 +42,55 @@ function resolveSaleV2List(): { listId: string; listName: string } {
   const listId =
     process.env.CLICKUP_SALES_V2_LIST_ID?.trim() || DEFAULT_SALES_V2_LIST_ID;
   return { listId, listName: TARGET_LIST_NAME };
+}
+
+function parsePositiveClickUpUserId(
+  value: string | number | null | undefined
+): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves the active user's numeric ClickUp user.id.
+ * Uses the numeric ID passed from the active user profile if valid; otherwise
+ * looks up GET /api/v2/user using the active ClickUp token (best-effort; never
+ * fails task creation if lookup fails).
+ */
+async function resolveClickUpAssigneeId(
+  rawUserId: string | number | null | undefined,
+  apiToken: string
+): Promise<number | null> {
+  const direct = parsePositiveClickUpUserId(rawUserId);
+  if (direct !== null) return direct;
+
+  try {
+    const res = await fetch(`${CLICKUP_API_BASE}/user`, {
+      method: 'GET',
+      headers: {
+        Authorization: apiToken,
+        'Content-Type': 'application/json',
+      },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      user?: { id?: number | string };
+    };
+    return parsePositiveClickUpUserId(data.user?.id);
+  } catch {
+    return null;
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -88,6 +139,10 @@ export async function POST(request: NextRequest) {
 
   try {
     const targetList = resolveSaleV2List();
+    const clickUpAssigneeId = await resolveClickUpAssigneeId(
+      body.assigneeClickUpUserId,
+      apiToken
+    );
 
     const clientProjectParts = [
       String(body.clientName ?? '').trim(),
@@ -98,15 +153,14 @@ export async function POST(request: NextRequest) {
         ? sanitizePlainTextLine(clientProjectParts.join(' - '))
         : 'Service Client';
 
-    const firstTitle = sanitizePlainTextLine(salesFollowUps[0]?.title || 'System Upgrade');
-    const summaryLabel =
-      salesFollowUps.length > 1
-        ? `${firstTitle} (+${salesFollowUps.length - 1} more)`
-        : firstTitle;
-
-    const taskName = sanitizePlainTextLine(
-      `[Sales Opportunity] ${clientProject} - ${summaryLabel}`
-    ).slice(0, 180);
+    const taskName = buildCleanSalesTaskTitle({
+      clientName: body.clientName,
+      taskTitle: body.taskTitle,
+      projectName: body.projectName,
+      technicianName: body.technicianName,
+      firstSummaryTitle: salesFollowUps[0]?.title || 'System Upgrade',
+      additionalCount: Math.max(0, salesFollowUps.length - 1),
+    });
 
     const rawOriginalTaskId = String(body.originalTaskId ?? '').trim();
     const isRealOriginalTask =
@@ -162,6 +216,15 @@ export async function POST(request: NextRequest) {
       descriptionBlocks.join('\n\n')
     );
 
+    const createPayload: Record<string, unknown> = {
+      name: taskName,
+      description,
+      status: DEFAULT_SALES_TASK_STATUS,
+    };
+    if (clickUpAssigneeId !== null) {
+      createPayload.assignees = [clickUpAssigneeId];
+    }
+
     const createRes = await fetch(
       `${CLICKUP_API_BASE}/list/${encodeURIComponent(targetList.listId)}/task`,
       {
@@ -170,11 +233,7 @@ export async function POST(request: NextRequest) {
           Authorization: apiToken,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          name: taskName,
-          description,
-          status: DEFAULT_SALES_TASK_STATUS,
-        }),
+        body: JSON.stringify(createPayload),
         cache: 'no-store',
         signal: AbortSignal.timeout(20000),
       }
@@ -251,6 +310,7 @@ export async function POST(request: NextRequest) {
         taskName: created.name || taskName,
         listId: targetList.listId,
         listName: targetList.listName,
+        assignedUserId: clickUpAssigneeId,
         linkedOriginalTask,
       },
       { status: 200 }
