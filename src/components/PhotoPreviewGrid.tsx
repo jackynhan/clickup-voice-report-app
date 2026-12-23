@@ -2,15 +2,22 @@
 
 import { useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
   CircuitBoard,
+  Download,
   Expand,
+  FileText,
   Loader2,
   Map,
   Trash2,
   X,
 } from 'lucide-react';
-import { createCompressedAttachment } from '@/lib/imageCompression';
+import {
+  createCompressedAttachment,
+  isPdfAttachment,
+  isPdfFile,
+} from '@/lib/imageCompression';
 import type { AttachmentCategory, PhotoAttachment } from '@/types';
 
 interface PhotoPreviewGridProps {
@@ -29,6 +36,7 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
   const [uploadingCategory, setUploadingCategory] =
     useState<AttachmentCategory | null>(null);
   const [optimizingLabel, setOptimizingLabel] = useState<string>('');
+  const [diagramError, setDiagramError] = useState<string | null>(null);
   const [lightboxItem, setLightboxItem] = useState<PhotoAttachment | null>(
     null
   );
@@ -55,21 +63,42 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
           ? 'floor plan'
           : 'schematic';
 
+    if (category !== 'onsite_photo') {
+      setDiagramError(null);
+    }
+
     setUploadingCategory(category);
     try {
-      const compressed: PhotoAttachment[] = [];
+      const processed: PhotoAttachment[] = [];
+      const errors: string[] = [];
+
       for (let i = 0; i < list.length; i += 1) {
         const file = list[i];
         if (!file) continue;
+        const verb = isPdfFile(file) ? 'Preparing PDF' : 'Optimizing';
         setOptimizingLabel(
           list.length > 1
-            ? `Optimizing ${kindLabel} ${i + 1} of ${list.length}...`
-            : `Optimizing ${kindLabel}...`
+            ? `${verb} ${kindLabel} ${i + 1} of ${list.length}...`
+            : `${verb} ${kindLabel}...`
         );
-        const item = await createCompressedAttachment(file, category);
-        compressed.push(item);
+        try {
+          const item = await createCompressedAttachment(file, category);
+          processed.push(item);
+        } catch (err) {
+          errors.push(
+            err instanceof Error
+              ? err.message
+              : `Could not attach "${file.name}".`
+          );
+        }
       }
-      onChange([...photos, ...compressed]);
+
+      if (processed.length > 0) {
+        onChange([...photos, ...processed]);
+      }
+      if (errors.length > 0) {
+        setDiagramError(errors.join(' '));
+      }
     } finally {
       setUploadingCategory(null);
       setOptimizingLabel('');
@@ -217,14 +246,14 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
               </span>
             </h3>
             <p className="mt-0.5 text-xs text-slate-500">
-              Dedicated higher-resolution diagrams for follow-ups, cable runs, and upgrade proposals. Linkable from Follow-Up Actions below.
+              Supports <strong>PDF</strong> (up to 4 MB), <strong>JPG</strong>, and <strong>PNG</strong> (max 2000px) for blueprints, cable runs, and upgrade proposals.
             </p>
           </div>
 
           <input
             ref={floorPlanInputRef}
             type="file"
-            accept="image/*"
+            accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png"
             multiple
             className="hidden"
             onChange={(e) => {
@@ -235,7 +264,7 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
           <input
             ref={schematicInputRef}
             type="file"
-            accept="image/*"
+            accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png"
             multiple
             className="hidden"
             onChange={(e) => {
@@ -289,35 +318,83 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
             </div>
           )}
 
+        {diagramError && (
+          <div
+            role="alert"
+            className="mt-3 flex items-start justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs font-medium text-red-800"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+              <span>{diagramError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDiagramError(null)}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-red-600 hover:bg-red-100"
+              aria-label="Dismiss upload warning"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {technicalDiagrams.length === 0 ? (
           <div className="mt-3 rounded-xl border border-dashed border-amber-200 bg-amber-50/40 px-4 py-6 text-center text-xs text-slate-600">
-            No floor plans or system schematics / wiring diagrams attached. Upload marked-up blueprints or hand-drawn signal diagrams here so follow-up and quoting colleagues can reference them clearly.
+            No floor plans or system schematics / wiring diagrams attached. Upload PDF, JPG, or PNG blueprints and signal diagrams here so follow-up and quoting colleagues can reference them clearly.
           </div>
         ) : (
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
             {technicalDiagrams.map((diagram) => {
               const isFloorPlan = diagram.category === 'floor_plan';
+              const isPdf = isPdfAttachment(diagram);
               return (
                 <div
                   key={diagram.id}
                   className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/60"
                 >
                   <div className="relative aspect-[16/10] bg-slate-200">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={diagram.dataUrl}
-                      alt={diagram.label || diagram.caption || diagram.fileName}
-                      className="h-full w-full object-contain bg-white"
-                    />
-                    <span
-                      className={
-                        isFloorPlan
-                          ? 'absolute left-2 top-2 rounded-md bg-amber-600 px-2 py-0.5 text-[11px] font-bold text-white shadow-xs'
-                          : 'absolute left-2 top-2 rounded-md bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-white shadow-xs'
-                      }
-                    >
-                      {isFloorPlan ? 'Floor Plan' : 'System Schematic'}
-                    </span>
+                    {isPdf ? (
+                      <button
+                        type="button"
+                        onClick={() => setLightboxItem(diagram)}
+                        className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-slate-50 to-red-50/60 px-4 text-center transition hover:from-slate-100 hover:to-red-50"
+                      >
+                        <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-red-200 bg-white shadow-xs">
+                          <FileText className="h-6 w-6 text-red-600" />
+                        </div>
+                        <div className="max-w-full space-y-0.5">
+                          <p className="truncate text-xs font-bold text-slate-900">
+                            {diagram.fileName}
+                          </p>
+                          <p className="text-[11px] font-medium text-slate-500">
+                            PDF Document · {formatKb(diagram.sizeBytes)} · Tap to view
+                          </p>
+                        </div>
+                      </button>
+                    ) : (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={diagram.dataUrl}
+                        alt={diagram.label || diagram.caption || diagram.fileName}
+                        className="h-full w-full bg-white object-contain"
+                      />
+                    )}
+                    <div className="absolute left-2 top-2 flex items-center gap-1">
+                      <span
+                        className={
+                          isFloorPlan
+                            ? 'rounded-md bg-amber-600 px-2 py-0.5 text-[11px] font-bold text-white shadow-xs'
+                            : 'rounded-md bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-white shadow-xs'
+                        }
+                      >
+                        {isFloorPlan ? 'Floor Plan' : 'System Schematic'}
+                      </span>
+                      {isPdf && (
+                        <span className="rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white shadow-xs">
+                          PDF
+                        </span>
+                      )}
+                    </div>
 
                     <div className="absolute right-2 top-2 flex gap-1.5">
                       <button
@@ -387,7 +464,7 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
             className="relative max-h-[90vh] w-full max-w-3xl overflow-hidden rounded-2xl bg-white shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
               <div className="min-w-0">
                 <p className="truncate text-sm font-bold text-slate-900">
                   {lightboxItem.label || lightboxItem.fileName}
@@ -398,22 +475,42 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
                   </p>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setLightboxItem(null)}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100"
-                aria-label="Close preview"
-              >
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                {isPdfAttachment(lightboxItem) && (
+                  <a
+                    href={lightboxItem.dataUrl}
+                    download={lightboxItem.fileName}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Download PDF</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLightboxItem(null)}
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100"
+                  aria-label="Close preview"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
             <div className="max-h-[75vh] overflow-auto bg-slate-100 p-2">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={lightboxItem.dataUrl}
-                alt={lightboxItem.caption || lightboxItem.fileName}
-                className="mx-auto max-h-[70vh] w-auto object-contain"
-              />
+              {isPdfAttachment(lightboxItem) ? (
+                <iframe
+                  src={lightboxItem.dataUrl}
+                  title={lightboxItem.label || lightboxItem.fileName}
+                  className="h-[70vh] w-full rounded-lg border border-slate-200 bg-white"
+                />
+              ) : (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={lightboxItem.dataUrl}
+                  alt={lightboxItem.caption || lightboxItem.fileName}
+                  className="mx-auto max-h-[70vh] w-auto object-contain"
+                />
+              )}
             </div>
           </div>
         </div>
@@ -421,3 +518,4 @@ export function PhotoPreviewGrid({ photos, onChange }: PhotoPreviewGridProps) {
     </section>
   );
 }
+

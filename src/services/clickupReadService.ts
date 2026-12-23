@@ -35,6 +35,7 @@ interface ClickUpRawTask {
   space?: { name?: string };
   list?: { name?: string };
   assignees?: ClickUpRawAssignee[];
+  start_date?: string | null;
   due_date?: string | null;
   date_created?: string | null;
   date_updated?: string | null;
@@ -62,6 +63,11 @@ function buildDemoTasksForUser(technicianName: string): ClickUpTask[] {
     d.setDate(d.getDate() + days);
     return d.toISOString();
   };
+  const todayAt = (hour: number, minute: number): string => {
+    const d = new Date(now);
+    d.setHours(hour, minute, 0, 0);
+    return d.toISOString();
+  };
   const hoursAgo = (hours: number): string => {
     return new Date(now.getTime() - hours * 60 * 60 * 1000).toISOString();
   };
@@ -85,7 +91,8 @@ function buildDemoTasksForUser(technicianName: string): ClickUpTask[] {
       clientName: 'Pacific Financial Group',
       siteLocation: '100 King St W, Suite 1800, Toronto, ON M5X 1A9',
       assignees: [label],
-      dueDate: addDays(0),
+      startDate: todayAt(9, 30),
+      dueDate: todayAt(11, 30),
       dateCreated: hoursAgo(6),
       dateUpdated: hoursAgo(1),
       url: 'https://app.clickup.com',
@@ -304,6 +311,7 @@ function mapRawTask(raw: ClickUpRawTask): ClickUpTask {
     'room',
   ]);
 
+  const startDate = parseClickUpDateToIso(raw.start_date);
   const dueDate = parseClickUpDateToIso(raw.due_date);
   const dateCreated = parseClickUpDateToIso(raw.date_created);
   const dateUpdated = parseClickUpDateToIso(raw.date_updated);
@@ -325,6 +333,7 @@ function mapRawTask(raw: ClickUpRawTask): ClickUpTask {
     assignees: (raw.assignees ?? [])
       .map((a) => a.username ?? a.email ?? '')
       .filter(Boolean),
+    startDate,
     dueDate,
     dateCreated,
     dateUpdated,

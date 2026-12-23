@@ -1,6 +1,11 @@
 'use client';
 
-import type { PhotoAttachment } from '@/types';
+import type {
+  FollowUpItem,
+  PhotoAttachment,
+  SalesTaskCreatedInfo,
+  ServiceReport,
+} from '@/types';
 
 export interface FailedAttachmentUpload {
   id: string;
@@ -8,7 +13,10 @@ export interface FailedAttachmentUpload {
   error: string;
 }
 
-export function dataUrlToBlob(dataUrl: string, fallbackMime: string): Blob {
+export function dataUrlToBlob(
+  dataUrl: string,
+  fallbackMime = 'application/octet-stream'
+): Blob {
   const commaIdx = dataUrl.indexOf(',');
   if (commaIdx === -1) {
     throw new Error('Attachment data is malformed.');
@@ -161,7 +169,12 @@ export async function uploadClickUpAttachmentsSequentially(params: {
       photo,
       categoryIndexes.get(photo.id) ?? i
     );
-    params.onProgress?.(`Uploading photo ${i + 1} of ${params.targets.length}...`);
+    const isPdf =
+      photo.mimeType === 'application/pdf' ||
+      uploadName.toLowerCase().endsWith('.pdf');
+    params.onProgress?.(
+      `Uploading ${isPdf ? 'PDF' : 'file'} ${i + 1} of ${params.targets.length}...`
+    );
 
     try {
       const blob = dataUrlToBlob(photo.dataUrl, photo.mimeType);
@@ -250,6 +263,82 @@ export async function updateClickUpStatusRequest(params: {
         err instanceof Error
           ? err.message
           : 'Failed to update ClickUp task status.',
+    };
+  }
+}
+
+export async function createSalesV2TaskRequest(params: {
+  report: ServiceReport;
+  salesFollowUps: FollowUpItem[];
+  backgroundFindings?: string[];
+  clickupApiToken?: string;
+}): Promise<{ ok: boolean; salesTask?: SalesTaskCreatedInfo; error?: string }> {
+  try {
+    const response = await fetch('/api/clickup/create-sales-task', {
+      method: 'POST',
+      headers: buildClickUpAuthHeaders(params.clickupApiToken, {
+        'Content-Type': 'application/json',
+      }),
+      body: JSON.stringify({
+        originalTaskId: params.report.taskId,
+        originalTaskUrl: params.report.taskUrl,
+        clientName: params.report.clientName,
+        projectName: params.report.projectName,
+        taskTitle: params.report.taskTitle,
+        siteLocation: params.report.siteLocation,
+        technicianName: params.report.technicianName,
+        serviceDate: params.report.serviceDate,
+        backgroundFindings: params.backgroundFindings ?? [],
+        salesFollowUps: params.salesFollowUps.map((f) => ({
+          title: f.title,
+          assignee: f.assignee,
+          dueDate: f.dueDate,
+          priority: f.priority,
+          notes: f.notes,
+        })),
+      }),
+    });
+
+    const data = (await response.json().catch(() => ({}))) as {
+      success?: boolean;
+      taskId?: string;
+      taskUrl?: string;
+      taskName?: string;
+      listId?: string;
+      listName?: string;
+      linkedOriginalTask?: boolean;
+      error?: string;
+    };
+
+    if (!response.ok || !data.success || !data.taskId) {
+      return {
+        ok: false,
+        error:
+          data.error ||
+          `Failed to create task in "sale V2" (HTTP ${response.status}).`,
+      };
+    }
+
+    return {
+      ok: true,
+      salesTask: {
+        id: data.taskId,
+        url:
+          data.taskUrl ||
+          `https://app.clickup.com/t/${encodeURIComponent(data.taskId)}`,
+        name: data.taskName || 'Sales Opportunity',
+        listName: data.listName || 'sale V2',
+        linkedOriginalTask: Boolean(data.linkedOriginalTask),
+        createdAt: new Date().toISOString(),
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Failed to create task in "sale V2".',
     };
   }
 }

@@ -8,9 +8,34 @@ import type { AttachmentCategory, PhotoAttachment } from '@/types';
  */
 export const MAX_UPLOAD_PHOTO_BYTES = 3_200_000;
 
+/**
+ * Maximum raw PDF size (4.0 MB) for floor plans / schematics so multipart
+ * uploads to ClickUp stay safely under Vercel's ~4.5 MB request body limit.
+ */
+export const MAX_PDF_UPLOAD_BYTES = 4_000_000;
+
 const ONSITE_MAX_DIMENSION = 1600;
 const DIAGRAM_MAX_DIMENSION = 2000;
 const SMALL_TRANSPARENT_PNG_MAX_BYTES = 1_500_000;
+
+export function isPdfFile(file: { type?: string; name?: string }): boolean {
+  const type = (file.type || '').toLowerCase();
+  const name = (file.name || '').toLowerCase();
+  return type === 'application/pdf' || name.endsWith('.pdf');
+}
+
+export function isPdfAttachment(
+  attachment: Pick<PhotoAttachment, 'mimeType' | 'fileName' | 'dataUrl'>
+): boolean {
+  const mime = (attachment.mimeType || '').toLowerCase();
+  const name = (attachment.fileName || '').toLowerCase();
+  const dataUrl = (attachment.dataUrl || '').toLowerCase();
+  return (
+    mime === 'application/pdf' ||
+    name.endsWith('.pdf') ||
+    dataUrl.startsWith('data:application/pdf')
+  );
+}
 
 export interface CompressedImageResult {
   blob: Blob;
@@ -27,7 +52,7 @@ function readBlobAsDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(new Error('Failed to read image data.'));
+    reader.onerror = () => reject(new Error('Failed to read file data.'));
     reader.readAsDataURL(blob);
   });
 }
@@ -109,8 +134,8 @@ function computeFittedDimensions(
 /**
  * Compresses and resizes a photo or technical diagram client-side using HTML5
  * <canvas>, preserving natural aspect ratio and keeping every file safely under
- * Vercel's 4.5 MB request body limit. Falls back cleanly to the original file
- * if an unusual format cannot be decoded.
+ * Vercel's 4.5 MB request body limit. PDFs skip canvas compression and are
+ * stored raw after validating against the 4 MB upload limit.
  */
 export async function compressImageForUpload(
   file: File,
@@ -120,7 +145,30 @@ export async function compressImageForUpload(
     category === 'floor_plan' || category === 'system_schematic';
   const maxEdge = isDiagram ? DIAGRAM_MAX_DIMENSION : ONSITE_MAX_DIMENSION;
 
-  // Skip non-raster formats (e.g. SVG, PDF)
+  // PDF floor plans & schematics skip canvas compression and store raw PDF bytes
+  if (isPdfFile(file)) {
+    if (file.size > MAX_PDF_UPLOAD_BYTES) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      throw new Error(
+        `"${file.name}" is ${sizeMb} MB, which exceeds the 4.0 MB PDF upload limit. Please compress or split the PDF before attaching.`
+      );
+    }
+    const rawPdfBlob =
+      file.type === 'application/pdf'
+        ? file
+        : new Blob([await file.arrayBuffer()], { type: 'application/pdf' });
+    const dataUrl = await readBlobAsDataUrl(rawPdfBlob);
+    return {
+      blob: rawPdfBlob,
+      dataUrl,
+      mimeType: 'application/pdf',
+      sizeBytes: rawPdfBlob.size,
+      originalSizeBytes: file.size,
+      wasCompressed: false,
+    };
+  }
+
+  // Skip other non-raster formats (e.g. SVG)
   if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') {
     const dataUrl = await readBlobAsDataUrl(file);
     return {

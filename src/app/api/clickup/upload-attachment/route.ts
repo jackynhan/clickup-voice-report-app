@@ -112,7 +112,12 @@ export async function POST(request: NextRequest) {
 
   try {
     const arrayBuffer = await fileEntry.arrayBuffer();
-    const mimeType = fileEntry.type || 'image/jpeg';
+    const isPdfByName = safeFileName.toLowerCase().endsWith('.pdf');
+    const mimeType =
+      isPdfByName &&
+      (!fileEntry.type || fileEntry.type === 'application/octet-stream')
+        ? 'application/pdf'
+        : fileEntry.type || (isPdfByName ? 'application/pdf' : 'image/jpeg');
     const outboundBlob = new Blob([arrayBuffer], { type: mimeType });
 
     const outboundForm = new FormData();

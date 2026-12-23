@@ -1,5 +1,7 @@
 import type {
   ClickUpTask,
+  FollowUpItem,
+  FollowUpType,
   FormattedReportOutput,
   ParsedFollowUpItem,
   PhotoAttachment,
@@ -147,6 +149,46 @@ export function getClickUpTaskUrl(
   return `https://app.clickup.com/t/${encodeURIComponent(rawTaskId)}`;
 }
 
+function extractTaskLocalDateTime(iso?: string | null): {
+  dateYmd: string;
+  time24: string | null;
+  epochMs: number;
+} | null {
+  if (!iso || !iso.trim()) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hours = d.getHours();
+  const minutes = d.getMinutes();
+
+  // Treat date-only midnight timestamps (00:00 local) as having no specific clock time
+  const isLocalMidnight = hours === 0 && minutes === 0;
+  const time24 = isLocalMidnight
+    ? null
+    : `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+
+  return {
+    dateYmd: `${yyyy}-${mm}-${dd}`,
+    time24,
+    epochMs: d.getTime(),
+  };
+}
+
+function shiftTime24ByMinutes(time24: string, deltaMinutes: number): string {
+  const parts = parseTimeToParts(time24);
+  if (!parts) return time24;
+  const total =
+    (((parts.hours24 * 60 + parts.minutes + deltaMinutes) % (24 * 60)) +
+      24 * 60) %
+    (24 * 60);
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
 export function createEmptyReport(
   task?: ClickUpTask,
   defaultTechnician = '',
@@ -159,9 +201,42 @@ export function createEmptyReport(
   const hh = String(now.getHours()).padStart(2, '0');
   const min = String(now.getMinutes()).padStart(2, '0');
 
-  const startDate = new Date(now.getTime() - 60 * 60 * 1000);
-  const startHh = String(startDate.getHours()).padStart(2, '0');
-  const startMin = String(startDate.getMinutes()).padStart(2, '0');
+  const startDateObj = new Date(now.getTime() - 60 * 60 * 1000);
+  const defaultStart24 = `${String(startDateObj.getHours()).padStart(2, '0')}:${String(startDateObj.getMinutes()).padStart(2, '0')}`;
+  const defaultEnd24 = `${hh}:${min}`;
+  let serviceDate = `${yyyy}-${mm}-${dd}`;
+  let startTime = defaultStart24;
+  let endTime = defaultEnd24;
+
+  const taskStart = extractTaskLocalDateTime(task?.startDate);
+  const taskDue = extractTaskLocalDateTime(task?.dueDate);
+
+  if (taskStart?.dateYmd) {
+    serviceDate = taskStart.dateYmd;
+  } else if (taskDue?.dateYmd) {
+    serviceDate = taskDue.dateYmd;
+  }
+
+  if (taskStart?.time24 && taskDue?.time24) {
+    // Guard against identical midnight or zero-length fallback timestamps
+    if (taskStart.time24 !== taskDue.time24) {
+      startTime = taskStart.time24;
+      endTime = taskDue.time24;
+    } else {
+      startTime = taskStart.time24;
+      endTime = shiftTime24ByMinutes(taskStart.time24, 60);
+    }
+  } else if (taskStart?.time24) {
+    startTime = taskStart.time24;
+    endTime = shiftTime24ByMinutes(taskStart.time24, 60);
+  } else if (taskDue?.time24) {
+    endTime = taskDue.time24;
+    startTime = shiftTime24ByMinutes(taskDue.time24, -60);
+  }
+
+  const computedDuration = calculateDurationMinutes(startTime, endTime);
+  const workDurationMinutes =
+    computedDuration !== null && computedDuration > 0 ? computedDuration : 60;
 
   const id =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -184,10 +259,10 @@ export function createEmptyReport(
     clientName: task?.clientName ?? '',
     siteLocation: task?.siteLocation ?? '',
     technicianName: defaultTechnician || task?.assignees[0] || '',
-    serviceDate: `${yyyy}-${mm}-${dd}`,
-    startTime: `${startHh}:${startMin}`,
-    endTime: `${hh}:${min}`,
-    workDurationMinutes: 60,
+    serviceDate,
+    startTime,
+    endTime,
+    workDurationMinutes,
     serviceStatus: 'completed',
     summaryNotesMarkdown: '',
     rawTranscript: '',
@@ -760,6 +835,11 @@ export function formatServiceReport(
   const followUpFromForm = report.followUps
     .filter((f) => f.title.trim())
     .map((f) => {
+      const followUpType = getFollowUpItemType(f);
+      const typePrefix =
+        followUpType === 'sales_upgrade'
+          ? '[Sales / Upgrade] '
+          : '[Return Visit] ';
       const meta: string[] = [];
       if (f.assignee.trim()) meta.push(`Owner: ${f.assignee.trim()}`);
       if (f.dueDate.trim()) meta.push(`Due: ${f.dueDate.trim()}`);
@@ -774,7 +854,7 @@ export function formatServiceReport(
       const diagramSuffix =
         linkedNames.length > 0 ? ` [Ref: ${linkedNames.join('; ')}]` : '';
       const donePrefix = f.completed ? '[Completed] ' : '';
-      return `${donePrefix}${f.title.trim()}${metaSuffix}${notesSuffix}${diagramSuffix}`;
+      return `${donePrefix}${typePrefix}${f.title.trim()}${metaSuffix}${notesSuffix}${diagramSuffix}`;
     });
 
   const quoteSummaryFollowUp = report.quoteHandoffSummary.trim()
@@ -945,3 +1025,97 @@ export function extractClientReadyReportData(
     plainText: formatted.plainText,
   };
 }
+
+/**
+ * Resolves the follow-up category, defaulting legacy/unspecified items to 'return_visit'.
+ */
+export function getFollowUpItemType(
+  item: { type?: FollowUpType } | null | undefined
+): FollowUpType {
+  return item?.type === 'sales_upgrade' ? 'sales_upgrade' : 'return_visit';
+}
+
+export function getSalesFollowUps(report: ServiceReport): FollowUpItem[] {
+  return report.followUps.filter(
+    (f) => f.title.trim().length > 0 && getFollowUpItemType(f) === 'sales_upgrade'
+  );
+}
+
+export function getReturnVisitFollowUps(report: ServiceReport): FollowUpItem[] {
+  return report.followUps.filter(
+    (f) => f.title.trim().length > 0 && getFollowUpItemType(f) === 'return_visit'
+  );
+}
+
+/**
+ * Formats Return Visit / Pending Hardware follow-up items as a standalone
+ * plain-text comment (zero raw Markdown) for ClickUp Task Activity.
+ * Returns null if no return-visit follow-up items exist.
+ */
+export function formatReturnVisitFollowUpComment(
+  report: ServiceReport
+): string | null {
+  const items = getReturnVisitFollowUps(report);
+  if (items.length === 0) return null;
+
+  const floorPlans = report.photos.filter((p) => p.category === 'floor_plan');
+  const schematics = report.photos.filter(
+    (p) => p.category === 'system_schematic'
+  );
+  const diagramLookup = new Map<string, string>();
+  floorPlans.forEach((fp, idx) => {
+    diagramLookup.set(
+      fp.id,
+      `${getDiagramReferenceLabel(fp, idx)}${fp.caption ? `: ${fp.caption}` : ''}`
+    );
+  });
+  schematics.forEach((sch, idx) => {
+    diagramLookup.set(
+      sch.id,
+      `${getDiagramReferenceLabel(sch, idx)}${sch.caption ? `: ${sch.caption}` : ''}`
+    );
+  });
+
+  const clientProjectParts = [
+    report.clientName.trim(),
+    report.taskTitle.trim() || report.projectName.trim(),
+  ].filter(Boolean);
+  const clientProject =
+    clientProjectParts.length > 0 ? clientProjectParts.join(' - ') : 'N/A';
+
+  const headerLines = [
+    'FOLLOW-UP / RETURN VISIT REQUIRED:',
+    `Date: ${sanitizePlainTextLine(report.serviceDate.trim() || 'N/A')}`,
+    `Prepared By: ${sanitizePlainTextLine(report.technicianName.trim() || 'Technician')}`,
+    `Client / Project: ${sanitizePlainTextLine(clientProject)}`,
+    ...(report.siteLocation.trim()
+      ? [`Location: ${sanitizePlainTextLine(report.siteLocation.trim())}`]
+      : []),
+  ];
+
+  const actionLines = items.map((f) => {
+    const meta: string[] = [];
+    if (f.assignee.trim()) meta.push(`Owner: ${f.assignee.trim()}`);
+    if (f.dueDate.trim()) meta.push(`Due: ${f.dueDate.trim()}`);
+    if (f.priority && f.priority !== 'medium') {
+      meta.push(`Priority: ${f.priority.toUpperCase()}`);
+    }
+    const metaSuffix = meta.length > 0 ? ` (${meta.join(' | ')})` : '';
+    const notesSuffix = f.notes.trim() ? ` - ${f.notes.trim()}` : '';
+    const linkedNames = f.linkedAttachmentIds
+      .map((id) => diagramLookup.get(id))
+      .filter(Boolean);
+    const diagramSuffix =
+      linkedNames.length > 0 ? ` [Ref: ${linkedNames.join('; ')}]` : '';
+    const donePrefix = f.completed ? '[Completed] ' : '';
+    return `- ${sanitizePlainTextLine(`${donePrefix}${f.title.trim()}${metaSuffix}${notesSuffix}${diagramSuffix}`)}`;
+  });
+
+  return sanitizeClickUpCommentText(
+    [
+      headerLines.join('\n'),
+      ['PENDING ACTIONS / HARDWARE:', ...actionLines].join('\n'),
+    ].join('\n\n')
+  );
+}
+

@@ -600,6 +600,7 @@ export default function HomePage() {
 
             return {
               id: matchedPrev?.id ?? `fu-ai-${idx + 1}`,
+              type: item.type ?? matchedPrev?.type ?? 'return_visit',
               title: item.title,
               completed: matchedPrev?.completed ?? false,
               assignee: item.assignee || matchedPrev?.assignee || '',
@@ -643,6 +644,9 @@ export default function HomePage() {
 
         const nextFollowUps = [...manualFollowUps, ...nextAiFollowUps];
         const nextQuoteItems = [...manualQuoteItems, ...nextAiQuoteItems];
+        const hasReturnVisitFollowUps = nextFollowUps.some(
+          (f) => f.title.trim().length > 0 && f.type !== 'sales_upgrade'
+        );
 
         const extractedStart24 = parsed.startTime
           ? to24HourTime(parsed.startTime)
@@ -672,7 +676,7 @@ export default function HomePage() {
           workDurationMinutes: nextDuration,
           structuredDraft: nextStructuredDraft,
           summaryNotesMarkdown: nextBodyMarkdown,
-          ...(nextFollowUps.length > 0 && prev.serviceStatus === 'completed'
+          ...(hasReturnVisitFollowUps && prev.serviceStatus === 'completed'
             ? { serviceStatus: 'follow_up_required' }
             : {}),
           followUps: nextFollowUps,
@@ -1140,6 +1144,16 @@ export default function HomePage() {
         onClose={() => setPreviewModalReport(null)}
         onSaveReport={handleSaveCurrentReport}
         onEmailSent={(summary) => showToast(summary)}
+        onSalesTaskCreated={async (updatedReport) => {
+          const saved = await historyState.saveToHistory(updatedReport);
+          setPreviewModalReport(saved);
+          if (saved.id === report.id) {
+            setReport(saved);
+          }
+          showToast(
+            `Created task in "${saved.salesTaskCreated?.listName || 'sale V2'}"`
+          );
+        }}
         onQueuedOffline={async (queuedItem: QueuedClickUpPost) => {
           await offlineQueue.enqueuePost(queuedItem);
           await historyState.saveToHistory(queuedItem.reportSnapshot);

@@ -1,6 +1,7 @@
 'use client';
 
 import { jsPDF } from 'jspdf';
+import { isPdfAttachment } from '@/lib/imageCompression';
 import { extractClientReadyReportData } from '@/services/reportFormatter';
 import type { PhotoAttachment, ServiceReport } from '@/types';
 
@@ -484,7 +485,7 @@ export async function generateClientReadyServiceReportPdf(
   }
 
   if (diagrams.length > 0) {
-    ensureSpace(260);
+    ensureSpace(120);
     doc.setFillColor(...blue700);
     doc.rect(marginX, cursorY - 10, 3, 13, 'F');
     doc.setFont('helvetica', 'bold');
@@ -499,17 +500,70 @@ export async function generateClientReadyServiceReportPdf(
 
     const boxH = 240;
     const blockTotalH = boxH + 38;
+    const red600: [number, number, number] = [220, 38, 38];
 
     for (let i = 0; i < diagrams.length; i += 1) {
       const diagram = diagrams[i];
       if (!diagram) continue;
-      ensureSpace(blockTotalH);
 
       const typeLabel =
         diagram.category === 'floor_plan' ? 'Floor Plan' : 'System Schematic';
       const titleText = diagram.label?.trim()
         ? `${typeLabel}: ${diagram.label.trim()}`
         : `${typeLabel} #${i + 1}`;
+
+      if (isPdfAttachment(diagram)) {
+        const cardH = diagram.caption.trim() ? 66 : 52;
+        ensureSpace(cardH + 16);
+
+        doc.setFillColor(...slate50);
+        doc.setDrawColor(...slate200);
+        doc.setLineWidth(0.75);
+        doc.roundedRect(marginX, cursorY, contentWidth, cardH, 6, 6, 'FD');
+
+        // PDF badge pill
+        doc.setFillColor(...red600);
+        doc.roundedRect(marginX + 12, cursorY + 12, 34, 20, 4, 4, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.5);
+        doc.setTextColor(255, 255, 255);
+        doc.text('PDF', marginX + 29, cursorY + 25, { align: 'center' });
+
+        const textX = marginX + 56;
+        const sizeLabel =
+          diagram.sizeBytes >= 1024 * 1024
+            ? `${(diagram.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+            : `${Math.max(1, Math.round(diagram.sizeBytes / 1024))} KB`;
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(...slate900);
+        doc.text(titleText, textX, cursorY + 20);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.5);
+        doc.setTextColor(...slate500);
+        doc.text(
+          `${diagram.fileName} (${sizeLabel}) — Attached separately as a PDF reference file`,
+          textX,
+          cursorY + 34
+        );
+
+        if (diagram.caption.trim()) {
+          const capLine = doc
+            .splitTextToSize(diagram.caption.trim(), contentWidth - 68)
+            .slice(0, 1) as string[];
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8.5);
+          doc.setTextColor(...slate700);
+          doc.text(capLine, textX, cursorY + 49);
+        }
+
+        cursorY += cardH + 12;
+        continue;
+      }
+
+      ensureSpace(blockTotalH);
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9.5);

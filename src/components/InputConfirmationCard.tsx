@@ -238,9 +238,14 @@ export function InputConfirmationCard({
           <div>
             <label
               htmlFor="field-start-time"
-              className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500"
+              className="mb-1 flex items-center justify-between gap-1 text-xs font-semibold uppercase tracking-wide text-slate-500"
             >
-              Start Time
+              <span>Start Time</span>
+              {report.startTime && (
+                <span className="font-medium normal-case text-blue-700">
+                  {to12HourTime(report.startTime)}
+                </span>
+              )}
             </label>
             <input
               id="field-start-time"
@@ -254,9 +259,14 @@ export function InputConfirmationCard({
           <div>
             <label
               htmlFor="field-end-time"
-              className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500"
+              className="mb-1 flex items-center justify-between gap-1 text-xs font-semibold uppercase tracking-wide text-slate-500"
             >
-              End Time
+              <span>End Time</span>
+              {report.endTime && (
+                <span className="font-medium normal-case text-blue-700">
+                  {to12HourTime(report.endTime)}
+                </span>
+              )}
             </label>
             <input
               id="field-end-time"

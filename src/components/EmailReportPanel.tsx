@@ -25,6 +25,8 @@ import {
   normalizeEmail,
   parseAndValidateEmailList,
 } from '@/lib/emailUtils';
+import { isPdfAttachment } from '@/lib/imageCompression';
+import { dataUrlToBlob } from '@/services/clickupSubmitService';
 import { generateClientReadyServiceReportPdf } from '@/services/pdfReportGenerator';
 import type { ClientReadyReportData } from '@/services/reportFormatter';
 import type { ServiceReport } from '@/types';
@@ -362,7 +364,37 @@ export function EmailReportPanel({
         'subject',
         subject.trim() || buildDefaultSubject(clientReport)
       );
-      formData.append('body', clientReport.plainText);
+
+      // Attach PDF floor plans/schematics alongside the report PDF if total payload fits under Vercel's ~4.5 MB limit
+      const pdfDiagrams = report.photos.filter((p) => isPdfAttachment(p));
+      const MAX_COMBINED_EMAIL_BYTES = 3_800_000;
+      let runningBytes = blob.size;
+      const skippedPdfRefs: string[] = [];
+
+      for (const pdfAtt of pdfDiagrams) {
+        try {
+          const pdfBlob = dataUrlToBlob(pdfAtt.dataUrl);
+          if (runningBytes + pdfBlob.size <= MAX_COMBINED_EMAIL_BYTES) {
+            formData.append('extraPdfFiles', pdfBlob, pdfAtt.fileName);
+            runningBytes += pdfBlob.size;
+          } else {
+            skippedPdfRefs.push(
+              `${pdfAtt.label || pdfAtt.fileName} (${pdfAtt.fileName})`
+            );
+          }
+        } catch {
+          skippedPdfRefs.push(
+            `${pdfAtt.label || pdfAtt.fileName} (${pdfAtt.fileName})`
+          );
+        }
+      }
+
+      const emailBody =
+        skippedPdfRefs.length > 0
+          ? `${clientReport.plainText}\n\nADDITIONAL PDF REFERENCE FILES (UPLOADED TO CLICKUP):\n${skippedPdfRefs.map((ref) => `- ${ref}`).join('\n')}`
+          : clientReport.plainText;
+
+      formData.append('body', emailBody);
       formData.append('filename', filename);
       formData.append('pdfFile', blob, filename);
 
@@ -404,6 +436,10 @@ export function EmailReportPanel({
     }
   };
 
+  const attachedPdfDiagramCount = report.photos.filter((p) =>
+    isPdfAttachment(p)
+  ).length;
+
   return (
     <div
       id="panel-email-to-admin"
@@ -427,7 +463,9 @@ export function EmailReportPanel({
 
         <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
           <Paperclip className="h-3 w-3 text-blue-700" />
-          PDF Auto-Attached
+          {attachedPdfDiagramCount > 0
+            ? `Report PDF + ${attachedPdfDiagramCount} Diagram PDF${attachedPdfDiagramCount > 1 ? 's' : ''}`
+            : 'PDF Auto-Attached'}
         </span>
       </div>
 

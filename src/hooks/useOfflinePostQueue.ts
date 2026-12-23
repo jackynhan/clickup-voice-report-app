@@ -92,6 +92,23 @@ export function useOfflinePostQueue({
           await updateOfflineQueueItem(working);
         }
 
+        // 1b. Post separate Return Visit / Pending Hardware follow-up comment if queued
+        if (
+          working.returnVisitCommentText &&
+          !working.returnVisitCommentPosted
+        ) {
+          setSyncProgressLabel(
+            `Syncing "${working.taskTitle || working.taskId}" — posting return-visit follow-up...`
+          );
+          await postClickUpCommentRequest({
+            taskId: working.taskId,
+            commentText: working.returnVisitCommentText,
+            clickupApiToken,
+          });
+          working = { ...working, returnVisitCommentPosted: true };
+          await updateOfflineQueueItem(working);
+        }
+
         // 2. Upload any remaining compressed attachments sequentially
         const uploadedSet = new Set(working.uploadedAttachmentIds);
         const remainingAttachments = working.attachments.filter(
@@ -123,7 +140,7 @@ export function useOfflinePostQueue({
           if (failures.length > 0) {
             const firstErr = failures[0]?.error || 'Attachment upload failed.';
             throw new Error(
-              `${failures.length} ${failures.length === 1 ? 'photo' : 'photos'} failed to upload (${firstErr}).`
+              `${failures.length} ${failures.length === 1 ? 'file' : 'files'} failed to upload (${firstErr}).`
             );
           }
         }
@@ -156,6 +173,9 @@ export function useOfflinePostQueue({
         const syncedReport: ServiceReport = {
           ...working.reportSnapshot,
           postedToClickUpAt: syncedIso,
+          ...(working.returnVisitCommentPosted
+            ? { returnVisitCommentPostedAt: syncedIso }
+            : {}),
           uploadedClickUpAttachmentIds: working.uploadedAttachmentIds,
           clickUpStatusUpdatedTo: appliedStatus,
           updatedAt: syncedIso,

@@ -5,6 +5,7 @@ import {
   to12HourTime,
 } from '@/services/reportFormatter';
 import type {
+  FollowUpType,
   ParsedFollowUpItem,
   ParsedQuoteItem,
   VoiceParseRequest,
@@ -49,6 +50,7 @@ Return STRICT JSON ONLY (no markdown code fences) matching this exact schema:
   "followUpItems": [
     {
       "title": "Concise follow-up task",
+      "type": "sales_upgrade OR return_visit",
       "assignee": "Colleague name if mentioned (e.g., Daniel, Walter) or empty string",
       "notes": "Context, reason, pending part, or diagram/schematic needed"
     }
@@ -68,8 +70,11 @@ Strict Rules:
 2. Combine any arrival/site condition directly into the opening bullet(s) of findings. Do NOT output a separate arrivalStatus field or an "Arrival / Site Status:" prefix.
 3. Keep findings and actionsTaken clean, non-redundant bullet strings. Prefix each action in actionsTaken with a short category like "DSP / Audio: ..." or "Cabling & Terminations: ...".
 4. Do NOT put testing/handover inside actionsTaken—put all testing verification and client handover details in testingAndHandover.
-5. Put ANY mentioned follow-up visits, pending parts, monitoring, or colleague handoffs (e.g., "tell Daniel to...", "need Walter to check...") into followUpItems with the colleague's name in assignee. Return [] if the job is fully complete with no follow-ups.
-6. Put ANY recommended future hardware replacements, cabling additions, or upgrade proposals for quoting into quoteItems (and into followUpItems if follow-up action is needed). NEVER put recommended future upgrades or pending replacements into equipmentSummary. Return [] if none were mentioned.
+5. Classify EVERY follow-up action in followUpItems into exactly one of two types:
+   - "sales_upgrade": Use when the client requests a system upgrade, expansion, new equipment quote, or the technician recommends replacing/upgrading aging or faulty equipment (routes to the ClickUp "sale V2" sales intake list).
+   - "return_visit": Use when a technician must return on site because the wrong equipment was delivered/on site, ordered hardware has not arrived yet, RMA/warranty replacement parts are pending, or further on-site service/commissioning work is required (posts as a separate return-visit comment and sets task status to FOLLOW UP REQUIRED).
+   Return [] if the job is fully complete with no follow-ups.
+6. Put ANY recommended future hardware replacements, cabling additions, or upgrade proposals for quoting into BOTH quoteItems AND followUpItems (with type: "sales_upgrade"). NEVER put recommended future upgrades or pending replacements into equipmentSummary. Return [] if none were mentioned.
 7. Strict equipmentSummary billing rule:
    - Include ONLY hardware, parts, cables, or consumables physically supplied, installed, or consumed by the technician during THIS visit (items that incur an extra billable hardware/material charge for the client).
    - NEVER prepend or include the site street address or location prefix in equipmentSummary items (location is already shown in the report header).
@@ -504,10 +509,20 @@ function runLocalHeuristicParser(
     /(?:issue|fault|echo|dropout|intermittent|failed|broken|defect|shift|noise|symptom|found|root cause|loose|misconfigured|black screen|non-functional|dead)/i;
   const testingRegex =
     /(?:handover|verified|tested|confirmed|walkthrough|sign-?off|operational)/i;
-  const followUpRegex =
-    /(?:pending|follow[\s-]?up|next visit|schedule|check again|revisit|return visit|monitoring|todo|need to|required to replace)/i;
-  const quoteRegex =
-    /(?:quote|quoting|upgrade|recommend|propose|required to replace|new\s+(?:mic|cable|switch|dsp|display|camera|access point|wi-?fi))/i;
+  const returnVisitRegex =
+    /(?:pending|waiting\s+(?:on|for)|wrong\s+(?:equipment|part|model|bracket|hardware)|didn'?t\s+arrive|did\s+not\s+arrive|hasn'?t\s+arrived|backorder|rma|return\s+visit|revisit|next\s+visit|come\s+back|schedule\s+(?:a\s+)?return|follow[\s-]?up\s+visit|check\s+again|monitoring)/i;
+  const salesUpgradeRegex =
+    /(?:quote|quoting|sales|upgrade|propos(?:e|al)|recommend(?:ed|ing)?\s+(?:a\s+|an\s+|to\s+)?(?:replace|replac\w+|upgrad\w+|new\s+|system)|client\s+(?:requested|wants|asked\s+for|interested\s+in)\s+(?:a\s+|an\s+)?(?:upgrade|quote|new\s+|replacement)|required\s+to\s+replace|needs?\s+(?:a\s+)?(?:new|replacement)\s+(?:mic|cable|switch|dsp|display|camera|access point|wi-?fi|processor|matrix|amp|projector|system))/i;
+  const generalFollowUpRegex =
+    /(?:follow[\s-]?up|todo|need\s+to|schedule)/i;
+
+  const classifyFollowUpType = (text: string): FollowUpType => {
+    const isReturn = returnVisitRegex.test(text);
+    const isSales = salesUpgradeRegex.test(text);
+    if (isSales && !isReturn) return 'sales_upgrade';
+    if (isReturn) return 'return_visit';
+    return 'return_visit';
+  };
 
   const seen = new Set<string>();
   for (const seg of segments) {
@@ -525,15 +540,20 @@ function runLocalHeuristicParser(
       rawEquipmentSummary.push(...billableParts);
     }
 
-    if (followUpRegex.test(cleanSeg)) {
+    const isReturnSeg = returnVisitRegex.test(cleanSeg);
+    const isSalesSeg = salesUpgradeRegex.test(cleanSeg);
+    const isGeneralFollowUpSeg = generalFollowUpRegex.test(cleanSeg);
+
+    if (isReturnSeg || isSalesSeg || isGeneralFollowUpSeg) {
       followUpItems.push({
         title: cleanSeg.length > 90 ? `${cleanSeg.slice(0, 87)}...` : cleanSeg,
+        type: classifyFollowUpType(cleanSeg),
         assignee: extractColleagueAssignee(cleanSeg),
         notes: cleanSeg.length > 90 ? cleanSeg : '',
       });
     }
 
-    if (quoteRegex.test(cleanSeg)) {
+    if (isSalesSeg) {
       const qtyMatch =
         /(\d+)\s*(?:pcs|units?|sets?|m\b|replacement\b|shure\b)/i.exec(
           cleanSeg
@@ -546,13 +566,13 @@ function runLocalHeuristicParser(
       });
     }
 
-    if (testingRegex.test(cleanSeg) && !followUpRegex.test(cleanSeg)) {
+    if (testingRegex.test(cleanSeg) && !isReturnSeg && !isGeneralFollowUpSeg) {
       testingParts.push(cleanSeg);
     } else if (arrivalRegex.test(cleanSeg)) {
       arrivalFindings.push(cleanSeg);
-    } else if (findingRegex.test(cleanSeg)) {
+    } else if (findingRegex.test(cleanSeg) && !isReturnSeg && !isSalesSeg) {
       findings.push(cleanSeg);
-    } else if (!followUpRegex.test(cleanSeg) && !quoteRegex.test(cleanSeg)) {
+    } else if (!isReturnSeg && !isSalesSeg && !isGeneralFollowUpSeg) {
       const colonSplit = /^([^:]{2,36}):\s+(.+)$/.exec(cleanSeg);
       if (colonSplit && colonSplit[1] && colonSplit[2]) {
         actionsTaken.push(`${colonSplit[1].trim()}: ${colonSplit[2].trim()}`);
@@ -578,11 +598,14 @@ function runLocalHeuristicParser(
     );
   }
 
+  const hasReturnVisit = followUpItems.some(
+    (item) => item.type !== 'sales_upgrade'
+  );
   const testingAndHandover =
     testingParts.length > 0
       ? testingParts.join(' ')
-      : followUpItems.length > 0
-        ? 'Completed interim functional checks and updated client on next follow-up steps.'
+      : hasReturnVisit
+        ? 'Completed interim functional checks and updated client on required return visit steps.'
         : 'Completed functional verification and system checks; confirmed operational with client.';
 
   const formattedMarkdown = buildStrictReportBodyMarkdown({
@@ -646,20 +669,65 @@ function parseActionsArray(value: unknown): string[] {
   return out;
 }
 
+function inferFollowUpTypeFromText(rawType: unknown, combinedText: string): FollowUpType {
+  if (typeof rawType === 'string') {
+    const normalized = rawType.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (
+      normalized === 'sales_upgrade' ||
+      normalized === 'sales' ||
+      normalized === 'upgrade' ||
+      normalized === 'sale_v2'
+    ) {
+      return 'sales_upgrade';
+    }
+    if (
+      normalized === 'return_visit' ||
+      normalized === 'return' ||
+      normalized === 'pending_hardware' ||
+      normalized === 'hardware'
+    ) {
+      return 'return_visit';
+    }
+  }
+
+  const hasReturnHints =
+    /\b(?:pending\s+(?:part|hardware|delivery)|waiting\s+(?:on|for)|wrong\s+(?:equipment|part|model|hardware)|return\s+visit|revisit|did\s+not\s+arrive|backorder|rma)\b/i.test(
+      combinedText
+    );
+  const hasSalesHints =
+    /\b(?:upgrade|quote|quoting|sales|propos(?:e|al)|recommend(?:ed|ing)?\s+(?:replac|upgrad|new)|system\s+replacement)\b/i.test(
+      combinedText
+    );
+
+  if (hasSalesHints && !hasReturnHints) return 'sales_upgrade';
+  return 'return_visit';
+}
+
 function parseFollowUpsArray(value: unknown): ParsedFollowUpItem[] {
   if (!Array.isArray(value)) return [];
   const out: ParsedFollowUpItem[] = [];
   for (const item of value) {
     if (typeof item === 'string' && item.trim()) {
-      out.push({ title: item.trim(), assignee: '', notes: '' });
+      const title = item.trim();
+      out.push({
+        title,
+        type: inferFollowUpTypeFromText(undefined, title),
+        assignee: '',
+        notes: '',
+      });
     } else if (typeof item === 'object' && item !== null) {
       const obj = item as Record<string, unknown>;
       const title = typeof obj.title === 'string' ? obj.title.trim() : '';
       if (!title) continue;
+      const notes = typeof obj.notes === 'string' ? obj.notes.trim() : '';
       out.push({
         title,
+        type: inferFollowUpTypeFromText(
+          obj.type ?? obj.category ?? obj.followUpType,
+          `${title} ${notes}`
+        ),
         assignee: typeof obj.assignee === 'string' ? obj.assignee.trim() : '',
-        notes: typeof obj.notes === 'string' ? obj.notes.trim() : '',
+        notes,
       });
     }
   }

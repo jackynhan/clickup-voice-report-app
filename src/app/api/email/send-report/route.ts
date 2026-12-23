@@ -113,8 +113,35 @@ export async function POST(request: Request) {
         : '');
     const filename = sanitizePdfFilename(rawFilename);
 
-    // 3. Convert PDF to Buffer & send via Resend SDK
+    // 3. Convert main report PDF + any extra PDF floor plans/schematics to Buffers
     const buffer = Buffer.from(await pdfField.arrayBuffer());
+    const attachments: Array<{ filename: string; content: Buffer }> = [
+      {
+        filename,
+        content: buffer,
+      },
+    ];
+
+    const usedNames = new Set<string>([filename.toLowerCase()]);
+    const extraPdfEntries = formData.getAll('extraPdfFiles');
+    for (let i = 0; i < extraPdfEntries.length; i += 1) {
+      const entry = extraPdfEntries[i];
+      if (!(entry instanceof Blob) || entry.size === 0) continue;
+      const entryName =
+        'name' in entry && typeof entry.name === 'string' && entry.name.trim()
+          ? entry.name.trim()
+          : `reference-diagram-${i + 1}.pdf`;
+      let safeName = sanitizePdfFilename(entryName);
+      if (usedNames.has(safeName.toLowerCase())) {
+        safeName = safeName.replace(/\.pdf$/i, `-${i + 1}.pdf`);
+      }
+      usedNames.add(safeName.toLowerCase());
+      attachments.push({
+        filename: safeName,
+        content: Buffer.from(await entry.arrayBuffer()),
+      });
+    }
+
     const resend = new Resend(apiKey);
 
     const { data, error } = await resend.emails.send({
@@ -124,12 +151,7 @@ export async function POST(request: Request) {
       replyTo,
       subject,
       text: body,
-      attachments: [
-        {
-          filename,
-          content: buffer,
-        },
-      ],
+      attachments,
     });
 
     if (error) {

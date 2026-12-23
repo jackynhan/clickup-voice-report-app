@@ -6,6 +6,7 @@ import {
   Check,
   CloudOff,
   Copy,
+  ExternalLink,
   FileDown,
   FileText,
   Loader2,
@@ -14,12 +15,16 @@ import {
   RefreshCw,
   Save,
   Send,
+  Sparkles,
   Upload,
+  Wrench,
   X,
 } from 'lucide-react';
 import { EmailReportPanel } from '@/components/EmailReportPanel';
 import { cn } from '@/lib/cn';
+import { isPdfAttachment } from '@/lib/imageCompression';
 import {
+  createSalesV2TaskRequest,
   isLikelyNetworkError,
   postClickUpCommentRequest,
   updateClickUpStatusRequest,
@@ -27,10 +32,16 @@ import {
   type FailedAttachmentUpload,
 } from '@/services/clickupSubmitService';
 import { exportClientReadyServiceReportPdf } from '@/services/pdfReportGenerator';
-import { extractClientReadyReportData } from '@/services/reportFormatter';
+import {
+  extractClientReadyReportData,
+  formatReturnVisitFollowUpComment,
+  getReturnVisitFollowUps,
+  getSalesFollowUps,
+} from '@/services/reportFormatter';
 import type {
   PhotoAttachment,
   QueuedClickUpPost,
+  SalesTaskCreatedInfo,
   ServiceReport,
 } from '@/types';
 
@@ -49,11 +60,20 @@ interface ReportPreviewCopyModalProps {
   onClose: () => void;
   onSaveReport?: (report: ServiceReport) => Promise<void>;
   onEmailSent?: (summaryMessage: string) => void;
+  onSalesTaskCreated?: (updatedReport: ServiceReport) => Promise<void> | void;
   onQueuedOffline?: (queuedItem: QueuedClickUpPost) => Promise<void> | void;
   onPostedToClickUp?: (
     updatedReport: ServiceReport,
     meta: PostToClickUpResultMeta
   ) => Promise<void> | void;
+}
+
+function formatBytesShort(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 KB';
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${Math.round(kb)} KB`;
+  return `${(kb / 1024).toFixed(1)} MB`;
 }
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -97,6 +117,7 @@ export function ReportPreviewCopyModal({
   onClose,
   onSaveReport,
   onEmailSent,
+  onSalesTaskCreated,
   onQueuedOffline,
   onPostedToClickUp,
 }: ReportPreviewCopyModalProps) {
@@ -116,6 +137,12 @@ export function ReportPreviewCopyModal({
   const [postingToClickUp, setPostingToClickUp] = useState(false);
   const [postingPhaseLabel, setPostingPhaseLabel] = useState<string>('');
   const [localPostedAt, setLocalPostedAt] = useState<string | null>(null);
+  const [localReturnVisitPostedAt, setLocalReturnVisitPostedAt] = useState<
+    string | null
+  >(null);
+  const [returnVisitCommentError, setReturnVisitCommentError] = useState<
+    string | null
+  >(null);
   const [localUploadedIds, setLocalUploadedIds] = useState<string[]>([]);
   const [lastUploadedCount, setLastUploadedCount] = useState<number>(0);
   const [localUpdatedStatus, setLocalUpdatedStatus] = useState<string | null>(
@@ -132,6 +159,12 @@ export function ReportPreviewCopyModal({
   const [failedAttachments, setFailedAttachments] = useState<
     FailedAttachmentUpload[]
   >([]);
+
+  const [autoCreateSalesTask, setAutoCreateSalesTask] = useState(true);
+  const [creatingSalesTask, setCreatingSalesTask] = useState(false);
+  const [localSalesTask, setLocalSalesTask] =
+    useState<SalesTaskCreatedInfo | null>(null);
+  const [salesTaskError, setSalesTaskError] = useState<string | null>(null);
 
   const clientReport = useMemo(() => {
     if (!report) return null;
@@ -150,6 +183,8 @@ export function ReportPreviewCopyModal({
       setPostingToClickUp(false);
       setPostingPhaseLabel('');
       setLocalPostedAt(null);
+      setLocalReturnVisitPostedAt(null);
+      setReturnVisitCommentError(null);
       setLocalUploadedIds([]);
       setLastUploadedCount(0);
       setLocalUpdatedStatus(null);
@@ -159,6 +194,10 @@ export function ReportPreviewCopyModal({
       setNetworkFailureOfferQueue(false);
       setPostError(null);
       setFailedAttachments([]);
+      setAutoCreateSalesTask(true);
+      setCreatingSalesTask(false);
+      setLocalSalesTask(null);
+      setSalesTaskError(null);
     }
   }, [open]);
 
@@ -168,15 +207,22 @@ export function ReportPreviewCopyModal({
   const hasRealClickUpTask = Boolean(
     report.taskId && !report.taskId.startsWith('mock-')
   );
-  const hasFollowUpItems = report.followUps.some(
-    (item) => item.title.trim().length > 0
-  );
+
+  const salesFollowUps = getSalesFollowUps(report);
+  const returnVisitFollowUps = getReturnVisitFollowUps(report);
+  const returnVisitCommentText = formatReturnVisitFollowUpComment(report);
+
+  // Only Return Visit / Pending Hardware follow-ups hold the service task in FOLLOW UP REQUIRED;
+  // pure Sales / Upgrade follow-ups route to "sale V2" while the completed service visit moves to TO BILL.
   const targetClickUpStatus: 'TO BILL' | 'FOLLOW UP REQUIRED' =
-    hasFollowUpItems ? 'FOLLOW UP REQUIRED' : 'TO BILL';
+    returnVisitFollowUps.length > 0 ? 'FOLLOW UP REQUIRED' : 'TO BILL';
 
   const effectivePostedAt = localPostedAt ?? report.postedToClickUpAt ?? null;
+  const effectiveReturnVisitPostedAt =
+    localReturnVisitPostedAt ?? report.returnVisitCommentPostedAt ?? null;
   const effectiveUpdatedStatus =
     localUpdatedStatus ?? report.clickUpStatusUpdatedTo ?? null;
+  const effectiveSalesTask = localSalesTask ?? report.salesTaskCreated ?? null;
   const isPosted = Boolean(effectivePostedAt);
   const editedSinceLastPost = Boolean(
     effectivePostedAt &&
@@ -193,6 +239,11 @@ export function ReportPreviewCopyModal({
   const pendingAttachments = report.photos.filter(
     (photo) => !uploadedIdSet.has(photo.id)
   );
+
+  const backgroundFindings =
+    clientReport.sections.find((s) =>
+      s.title.toUpperCase().includes('KEY FINDINGS')
+    )?.items ?? [];
 
   const triggerSave = async (targetReport: ServiceReport = report) => {
     if (!onSaveReport) return;
@@ -233,6 +284,49 @@ export function ReportPreviewCopyModal({
       );
     } finally {
       setExportingPdf(false);
+    }
+  };
+
+  const handleCreateSalesTaskStandalone = async () => {
+    if (
+      salesFollowUps.length === 0 ||
+      creatingSalesTask ||
+      postingToClickUp ||
+      Boolean(effectiveSalesTask)
+    ) {
+      return;
+    }
+
+    setCreatingSalesTask(true);
+    setSalesTaskError(null);
+    try {
+      const res = await createSalesV2TaskRequest({
+        report,
+        salesFollowUps,
+        backgroundFindings,
+        clickupApiToken,
+      });
+
+      if (!res.ok || !res.salesTask) {
+        setSalesTaskError(
+          res.error || 'Failed to create task in ClickUp list "sale V2".'
+        );
+        return;
+      }
+
+      setLocalSalesTask(res.salesTask);
+      const updatedReport: ServiceReport = {
+        ...report,
+        salesTaskCreated: res.salesTask,
+        updatedAt: new Date().toISOString(),
+      };
+      if (onSalesTaskCreated) {
+        await onSalesTaskCreated(updatedReport);
+      } else if (onSaveReport) {
+        await triggerSave(updatedReport);
+      }
+    } finally {
+      setCreatingSalesTask(false);
     }
   };
 
@@ -286,6 +380,12 @@ export function ReportPreviewCopyModal({
         taskTitle: report.taskTitle || report.clientName || 'Service Report',
         clientName: report.clientName || '',
         commentText: clientReport.plainText,
+        ...(returnVisitCommentText
+          ? {
+              returnVisitCommentText,
+              returnVisitCommentPosted: false,
+            }
+          : {}),
         targetStatus: targetClickUpStatus,
         attachments: report.photos,
         uploadedAttachmentIds: Array.from(uploadedIdSet),
@@ -336,7 +436,9 @@ export function ReportPreviewCopyModal({
     setPostingPhaseLabel('Posting report...');
     setPostError(null);
     setNetworkFailureOfferQueue(false);
+    setReturnVisitCommentError(null);
     setStatusUpdateError(null);
+    setSalesTaskError(null);
     setFailedAttachments([]);
 
     try {
@@ -348,6 +450,29 @@ export function ReportPreviewCopyModal({
       });
 
       const postedIso = new Date().toISOString();
+
+      // 2. If Return Visit / Pending Hardware follow-ups exist, post them as a separate dedicated comment
+      let returnVisitPostedIso: string | undefined =
+        effectiveReturnVisitPostedAt ?? undefined;
+      if (returnVisitCommentText && (!effectiveReturnVisitPostedAt || allowRepost)) {
+        setPostingPhaseLabel('Posting return-visit follow-up comment...');
+        try {
+          await postClickUpCommentRequest({
+            taskId: report.taskId,
+            commentText: returnVisitCommentText,
+            clickupApiToken,
+          });
+          returnVisitPostedIso = new Date().toISOString();
+          setLocalReturnVisitPostedAt(returnVisitPostedIso);
+        } catch (rvErr) {
+          setReturnVisitCommentError(
+            rvErr instanceof Error
+              ? rvErr.message
+              : 'Failed to post separate Return Visit follow-up comment.'
+          );
+        }
+      }
+
       const existingUploaded = Array.from(uploadedIdSet);
       const attachmentsToUpload = report.photos.filter(
         (photo) => !uploadedIdSet.has(photo.id)
@@ -356,7 +481,7 @@ export function ReportPreviewCopyModal({
       let newlyUploadedIds: string[] = [];
       let uploadFailures: FailedAttachmentUpload[] = [];
 
-      // 2. Upload any attached photos/diagrams sequentially
+      // 3. Upload any attached photos/diagrams (JPG/PNG/PDF) sequentially
       if (attachmentsToUpload.length > 0) {
         const uploadResult = await uploadAttachmentsToClickUp(
           report.taskId,
@@ -366,11 +491,34 @@ export function ReportPreviewCopyModal({
         uploadFailures = uploadResult.failures;
       }
 
-      // 3. Automatically update ClickUp task status (TO BILL vs FOLLOW UP REQUIRED)
+      // 4. Automatically update ClickUp task status (TO BILL vs FOLLOW UP REQUIRED)
       const statusResult = await updateClickUpTaskStatus(
         report.taskId,
         targetClickUpStatus
       );
+
+      // 5. If Sales / Upgrade follow-ups exist and auto-create is checked, create & link task in "sale V2"
+      let createdSalesTaskInfo: SalesTaskCreatedInfo | undefined =
+        effectiveSalesTask ?? undefined;
+      if (
+        salesFollowUps.length > 0 &&
+        autoCreateSalesTask &&
+        !effectiveSalesTask
+      ) {
+        setPostingPhaseLabel('Creating task in "sale V2"...');
+        const salesRes = await createSalesV2TaskRequest({
+          report,
+          salesFollowUps,
+          backgroundFindings,
+          clickupApiToken,
+        });
+        if (salesRes.ok && salesRes.salesTask) {
+          createdSalesTaskInfo = salesRes.salesTask;
+          setLocalSalesTask(salesRes.salesTask);
+        } else if (salesRes.error) {
+          setSalesTaskError(salesRes.error);
+        }
+      }
 
       const mergedUploadedIds = Array.from(
         new Set([...existingUploaded, ...newlyUploadedIds])
@@ -379,6 +527,12 @@ export function ReportPreviewCopyModal({
       const updatedReport: ServiceReport = {
         ...report,
         postedToClickUpAt: postedIso,
+        ...(returnVisitPostedIso
+          ? { returnVisitCommentPostedAt: returnVisitPostedIso }
+          : {}),
+        ...(createdSalesTaskInfo
+          ? { salesTaskCreated: createdSalesTaskInfo }
+          : {}),
         uploadedClickUpAttachmentIds: mergedUploadedIds,
         ...(statusResult.ok && statusResult.appliedStatus
           ? { clickUpStatusUpdatedTo: statusResult.appliedStatus }
@@ -419,6 +573,54 @@ export function ReportPreviewCopyModal({
             : 'Failed to post report to ClickUp Task Activity.'
         );
       }
+    } finally {
+      setPostingToClickUp(false);
+      setPostingPhaseLabel('');
+    }
+  };
+
+  const handleRetryReturnVisitCommentOnly = async () => {
+    if (
+      !hasRealClickUpTask ||
+      !report.taskId ||
+      !returnVisitCommentText ||
+      postingToClickUp
+    ) {
+      return;
+    }
+
+    setPostingToClickUp(true);
+    setPostingPhaseLabel('Posting return-visit follow-up comment...');
+    setReturnVisitCommentError(null);
+    try {
+      await postClickUpCommentRequest({
+        taskId: report.taskId,
+        commentText: returnVisitCommentText,
+        clickupApiToken,
+      });
+      const rvIso = new Date().toISOString();
+      setLocalReturnVisitPostedAt(rvIso);
+      const updatedReport: ServiceReport = {
+        ...report,
+        postedToClickUpAt: effectivePostedAt ?? rvIso,
+        returnVisitCommentPostedAt: rvIso,
+        uploadedClickUpAttachmentIds: Array.from(uploadedIdSet),
+        updatedAt: report.updatedAt,
+      };
+      if (onPostedToClickUp) {
+        await onPostedToClickUp(updatedReport, {
+          hasAttachmentFailures:
+            failedAttachments.length > 0 || pendingAttachments.length > 0,
+        });
+      } else if (onSaveReport) {
+        await triggerSave(updatedReport);
+      }
+    } catch (err) {
+      setReturnVisitCommentError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to post separate Return Visit follow-up comment.'
+      );
     } finally {
       setPostingToClickUp(false);
       setPostingPhaseLabel('');
@@ -612,15 +814,18 @@ export function ReportPreviewCopyModal({
           {justPostedBanner && (
             <div
               role="status"
-              className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800"
+              className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800"
             >
-              <Check className="h-4 w-4 shrink-0 text-emerald-600" />
+              <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
               <span>
                 {lastUploadedCount > 0
-                  ? `Posted report & ${lastUploadedCount} ${lastUploadedCount === 1 ? 'photo' : 'photos'} to ClickUp`
+                  ? `Posted report & ${lastUploadedCount} ${lastUploadedCount === 1 ? 'file' : 'files'} to ClickUp`
                   : 'Posted to ClickUp'}
+                {effectiveReturnVisitPostedAt
+                  ? ' · Separate return-visit follow-up comment posted'
+                  : ''}
                 {effectiveUpdatedStatus
-                  ? ` & status updated to ${effectiveUpdatedStatus.toUpperCase()}`
+                  ? ` · Status updated to ${effectiveUpdatedStatus.toUpperCase()}`
                   : ''}
               </span>
             </div>
@@ -643,6 +848,34 @@ export function ReportPreviewCopyModal({
             >
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
               <span>{pdfExportError}</span>
+            </div>
+          )}
+
+          {returnVisitCommentError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 space-y-2"
+            >
+              <div className="flex items-start gap-2 font-semibold">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  Main report was posted, but the separate Return Visit follow-up comment failed:
+                </span>
+              </div>
+              <p className="pl-6 text-[11px] text-amber-900">
+                {returnVisitCommentError}
+              </p>
+              <div className="pl-6">
+                <button
+                  type="button"
+                  onClick={() => void handleRetryReturnVisitCommentOnly()}
+                  disabled={postingToClickUp}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-amber-600 px-3 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-60"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Retry Return-Visit Comment</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -674,8 +907,8 @@ export function ReportPreviewCopyModal({
                 <span>
                   Report comment was posted, but {failedAttachments.length}{' '}
                   {failedAttachments.length === 1
-                    ? 'photo failed'
-                    : 'photos failed'}{' '}
+                    ? 'file failed'
+                    : 'files failed'}{' '}
                   to upload:
                 </span>
               </div>
@@ -698,8 +931,11 @@ export function ReportPreviewCopyModal({
               <span>
                 Queued (Offline) — saved locally with{' '}
                 {report.photos.length > 0
-                  ? `${report.photos.length} compressed ${report.photos.length === 1 ? 'photo' : 'photos'}`
-                  : 'plain-text report'}{' '}
+                  ? `${report.photos.length} attached ${report.photos.length === 1 ? 'file' : 'files'}`
+                  : 'plain-text report'}
+                {returnVisitCommentText
+                  ? ', separate return-visit comment,'
+                  : ''}{' '}
                 and target status <strong>{targetClickUpStatus}</strong>. Will sync automatically once back online.
               </span>
             </div>
@@ -731,6 +967,125 @@ export function ReportPreviewCopyModal({
                     </button>
                   </div>
                 )}
+            </div>
+          )}
+
+          {/* SALES / UPGRADE FOLLOW-UP -> CLICKUP "sale V2" CARD */}
+          {salesFollowUps.length > 0 && (
+            <div
+              id="card-sales-v2-followup"
+              className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <p className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
+                    <Sparkles className="h-4 w-4 text-indigo-600" />
+                    <span>
+                      Sales / Upgrade Follow-Ups ({salesFollowUps.length}) → ClickUp &ldquo;sale V2&rdquo;
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-indigo-800/85">
+                    Creates a linked sales opportunity task in the <strong>sale V2</strong> list with service context and a link to this service call.
+                  </p>
+                </div>
+
+                {!effectiveSalesTask && (
+                  <button
+                    id="btn-create-sale-v2-task"
+                    type="button"
+                    onClick={() => void handleCreateSalesTaskStandalone()}
+                    disabled={creatingSalesTask || postingToClickUp || !isOnline}
+                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {creatingSalesTask ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Creating...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>Create Sale V2 Task</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              <ul className="list-disc pl-5 text-xs text-indigo-950 space-y-0.5">
+                {salesFollowUps.map((item) => (
+                  <li key={item.id}>
+                    <strong>{item.title}</strong>
+                    {item.notes ? ` — ${item.notes}` : ''}
+                  </li>
+                ))}
+              </ul>
+
+              {effectiveSalesTask ? (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900"
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <Check className="h-4 w-4 shrink-0 text-emerald-600" />
+                    <span>
+                      Created in <strong>{effectiveSalesTask.listName}</strong>
+                      {effectiveSalesTask.linkedOriginalTask
+                        ? ' · Linked to service call'
+                        : ''}
+                    </span>
+                  </div>
+                  <a
+                    href={effectiveSalesTask.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                  >
+                    <span>Open Sale V2 Task</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              ) : (
+                !isPosted &&
+                hasRealClickUpTask && (
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-indigo-900">
+                    <input
+                      type="checkbox"
+                      checked={autoCreateSalesTask}
+                      onChange={(e) => setAutoCreateSalesTask(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-600"
+                    />
+                    <span>
+                      Automatically create &ldquo;sale V2&rdquo; task when clicking Post to Task Activity
+                    </span>
+                  </label>
+                )
+              )}
+
+              {salesTaskError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-[11px] font-medium text-red-800"
+                >
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
+                  <span>{salesTaskError}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* RETURN VISIT / PENDING HARDWARE CALLOUT */}
+          {returnVisitFollowUps.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-950 space-y-1">
+              <p className="flex items-center gap-1.5 font-bold">
+                <Wrench className="h-3.5 w-3.5 text-amber-700" />
+                <span>
+                  Return Visit / Pending Hardware ({returnVisitFollowUps.length})
+                </span>
+              </p>
+              <p className="text-[11px] text-amber-900/90">
+                Posting to ClickUp will add a separate <strong>FOLLOW-UP / RETURN VISIT REQUIRED:</strong> comment on this task and set its status to <strong>FOLLOW UP REQUIRED</strong>.
+              </p>
             </div>
           )}
 
@@ -793,11 +1148,50 @@ export function ReportPreviewCopyModal({
             </div>
 
             {hasAttachments && (
-              <div className="border-t border-slate-100 pt-3 text-xs text-slate-500">
-                <span className="font-semibold text-slate-700">
-                  Attached Media ({report.photos.length}):
-                </span>{' '}
-                Included automatically when exporting PDF or posting to ClickUp Task Activity.
+              <div className="border-t border-slate-100 pt-3 space-y-2">
+                <p className="text-xs text-slate-500">
+                  <span className="font-semibold text-slate-700">
+                    Attached Media ({report.photos.length}):
+                  </span>{' '}
+                  Included automatically when exporting PDF or posting to ClickUp Task Activity.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {report.photos.map((att) => {
+                    const isPdf = isPdfAttachment(att);
+                    const catLabel =
+                      att.category === 'floor_plan'
+                        ? 'Floor Plan'
+                        : att.category === 'system_schematic'
+                          ? 'Schematic'
+                          : 'Photo';
+                    return (
+                      <div
+                        key={att.id}
+                        className="inline-flex max-w-full items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-700"
+                      >
+                        {isPdf ? (
+                          <span className="inline-flex items-center gap-1 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                            <FileText className="h-3 w-3" />
+                            PDF
+                          </span>
+                        ) : (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={att.dataUrl}
+                            alt={att.caption || att.fileName}
+                            className="h-6 w-6 rounded object-cover border border-slate-200 bg-white"
+                          />
+                        )}
+                        <span className="truncate max-w-[180px] font-medium text-slate-900">
+                          {att.label?.trim() || att.fileName}
+                        </span>
+                        <span className="shrink-0 text-slate-400">
+                          {catLabel} · {formatBytesShort(att.sizeBytes)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
@@ -852,7 +1246,7 @@ export function ReportPreviewCopyModal({
                     <Check className="h-4 w-4 text-emerald-600" />
                     <span>
                       {uploadedIdSet.size > 0
-                        ? `Posted report & ${uploadedIdSet.size} ${uploadedIdSet.size === 1 ? 'photo' : 'photos'} to ClickUp`
+                        ? `Posted report & ${uploadedIdSet.size} ${uploadedIdSet.size === 1 ? 'file' : 'files'} to ClickUp`
                         : 'Posted'}
                       {effectiveUpdatedStatus
                         ? ` (${effectiveUpdatedStatus.toUpperCase()})`
@@ -870,7 +1264,7 @@ export function ReportPreviewCopyModal({
                     <span>
                       Queue for Offline Sync
                       {pendingAttachments.length > 0
-                        ? ` (+${pendingAttachments.length} ${pendingAttachments.length === 1 ? 'Photo' : 'Photos'})`
+                        ? ` (+${pendingAttachments.length} ${pendingAttachments.length === 1 ? 'File' : 'Files'})`
                         : ''}
                     </span>
                   </>
@@ -880,7 +1274,7 @@ export function ReportPreviewCopyModal({
                     <span>
                       Post to Task Activity
                       {pendingAttachments.length > 0
-                        ? ` (+${pendingAttachments.length} ${pendingAttachments.length === 1 ? 'Photo' : 'Photos'})`
+                        ? ` (+${pendingAttachments.length} ${pendingAttachments.length === 1 ? 'File' : 'Files'})`
                         : ''}
                     </span>
                   </>
@@ -929,8 +1323,8 @@ export function ReportPreviewCopyModal({
                         <Upload className="h-4 w-4" />
                         <span>
                           {failedAttachments.length > 0
-                            ? 'Retry Failed Photos'
-                            : `Upload ${pendingAttachments.length} New ${pendingAttachments.length === 1 ? 'Photo' : 'Photos'}`}
+                            ? 'Retry Failed Files'
+                            : `Upload ${pendingAttachments.length} New ${pendingAttachments.length === 1 ? 'File' : 'Files'}`}
                         </span>
                       </>
                     )}
@@ -965,28 +1359,33 @@ export function ReportPreviewCopyModal({
                 Link a ClickUp task to post directly.
               </p>
             ) : !isPosted && !queuedOfflineBanner ? (
-              <p className="flex items-center justify-center gap-1.5 text-center text-[11px] text-slate-500">
+              <p className="flex flex-wrap items-center justify-center gap-1 text-center text-[11px] text-slate-500">
                 {!isOnline ? (
                   <span>
                     Offline — saves locally in the Offline Queue and syncs to ClickUp ({targetClickUpStatus}) when back online.
                   </span>
-                ) : pendingAttachments.length > 0 ? (
+                ) : (
                   <>
-                    <Paperclip className="h-3 w-3 shrink-0 text-slate-400" />
+                    {pendingAttachments.length > 0 && (
+                      <Paperclip className="h-3 w-3 shrink-0 text-slate-400" />
+                    )}
                     <span>
-                      Posts plain text, uploads {pendingAttachments.length}{' '}
-                      {pendingAttachments.length === 1
-                        ? 'photo/diagram'
-                        : 'photos/diagrams'}
+                      Posts plain text
+                      {returnVisitFollowUps.length > 0
+                        ? ' + separate return-visit comment'
+                        : ''}
+                      {pendingAttachments.length > 0
+                        ? `, uploads ${pendingAttachments.length} ${pendingAttachments.length === 1 ? 'file' : 'files'}`
+                        : ''}
+                      {salesFollowUps.length > 0 &&
+                      autoCreateSalesTask &&
+                      !effectiveSalesTask
+                        ? ', creates "sale V2" task'
+                        : ''}
                       , and sets ClickUp status to{' '}
                       <strong>{targetClickUpStatus}</strong>.
                     </span>
                   </>
-                ) : (
-                  <span>
-                    Posts clean plain text and sets ClickUp status to{' '}
-                    <strong>{targetClickUpStatus}</strong>.
-                  </span>
                 )}
               </p>
             ) : null}
@@ -1102,3 +1501,4 @@ export function ReportPreviewCopyModal({
     </div>
   );
 }
+

@@ -15,6 +15,7 @@ export interface ClickUpTask {
   clientName: string;
   siteLocation?: string;
   assignees: string[];
+  startDate?: string | null;
   dueDate: string | null;
   dateCreated?: string | null;
   dateUpdated?: string | null;
@@ -85,9 +86,11 @@ export interface PhotoAttachment {
 }
 
 export type FollowUpPriority = 'high' | 'medium' | 'low';
+export type FollowUpType = 'sales_upgrade' | 'return_visit';
 
 export interface FollowUpItem {
   id: string;
+  type?: FollowUpType;
   title: string;
   completed: boolean;
   assignee: string;
@@ -132,6 +135,15 @@ export interface StructuredReportDraft {
   equipmentSummary?: string[];
 }
 
+export interface SalesTaskCreatedInfo {
+  id: string;
+  url: string;
+  name: string;
+  listName?: string;
+  linkedOriginalTask?: boolean;
+  createdAt: string;
+}
+
 export interface ServiceReport {
   id: string;
   taskId: string | null;
@@ -159,6 +171,8 @@ export interface ServiceReport {
   postedToClickUpAt?: string;
   uploadedClickUpAttachmentIds?: string[];
   clickUpStatusUpdatedTo?: string;
+  returnVisitCommentPostedAt?: string;
+  salesTaskCreated?: SalesTaskCreatedInfo;
   createdAt: string;
   updatedAt: string;
 }
@@ -186,6 +200,7 @@ export interface VoiceParseRequest {
 }
 
 export interface ParsedFollowUpItem {
+  type?: FollowUpType;
   title: string;
   assignee: string;
   notes: string;
@@ -241,6 +256,8 @@ export interface QueuedClickUpPost {
   taskTitle: string;
   clientName: string;
   commentText: string;
+  returnVisitCommentText?: string | null;
+  returnVisitCommentPosted?: boolean;
   targetStatus: 'TO BILL' | 'FOLLOW UP REQUIRED';
   attachments: PhotoAttachment[];
   uploadedAttachmentIds: string[];
