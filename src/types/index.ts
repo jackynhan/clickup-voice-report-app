@@ -146,6 +146,7 @@ export interface ServiceReport {
   taskCustomId?: string;
   taskUrl?: string;
   taskTitle: string;
+  taskDescription?: string;
   projectName: string;
   listName: string;
   clientName: string;
@@ -184,8 +185,10 @@ export interface FormattedReportOutput {
 export interface VoiceParseRequest {
   transcript: string;
   clientName?: string;
+  taskDescription?: string;
   taskContext?: {
     clientName?: string;
+    taskDescription?: string;
   };
 }
 

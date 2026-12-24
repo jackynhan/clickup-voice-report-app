@@ -122,6 +122,7 @@ function applyHistoryFilter(
     if (query) {
       const haystack = [
         report.taskTitle,
+        report.taskDescription,
         report.taskId,
         report.taskCustomId,
         report.clientName,

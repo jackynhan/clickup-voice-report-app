@@ -940,6 +940,10 @@ export default function HomePage() {
               summaryNotesMarkdown={report.summaryNotesMarkdown}
               structuredDraft={report.structuredDraft}
               clientName={report.clientName}
+              taskDescription={report.taskDescription || ''}
+              onTaskDescriptionChange={(taskDescription) =>
+                updateReport({ taskDescription })
+              }
               onRawTranscriptChange={(rawTranscript) =>
                 updateReport({ rawTranscript })
               }

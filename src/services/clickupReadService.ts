@@ -331,7 +331,8 @@ function mapRawTask(raw: ClickUpRawTask): ClickUpTask {
     id: raw.id,
     customId: raw.custom_id ?? undefined,
     name: raw.name,
-    description: raw.text_content ?? raw.description ?? undefined,
+    description:
+      raw.text_content?.trim() || raw.description?.trim() || undefined,
     status: raw.status?.status ?? 'open',
     statusColor: raw.status?.color,
     priority: normalizePriority(raw.priority?.priority),

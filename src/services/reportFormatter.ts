@@ -260,6 +260,7 @@ export function createEmptyReport(
     taskCustomId: task?.customId,
     ...(resolvedTaskUrl ? { taskUrl: resolvedTaskUrl } : {}),
     taskTitle: task?.name ?? '',
+    taskDescription: (task?.description ?? '').trim(),
     projectName: '',
     listName: task?.listName ?? '',
     clientName: resolvedClientName,

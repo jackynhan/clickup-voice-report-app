@@ -20,6 +20,7 @@ const GEMINI_FALLBACK_MODELS = [
   'gemini-flash-lite-latest',
 ];
 const TRANSIENT_RETRY_DELAYS_MS = [800];
+const MAX_TASK_DESCRIPTION_CHARS = 1500;
 
 const SYSTEM_PROMPT = `You are a senior AV & ELV field service documentation specialist.
 A field technician will give you a single "whole story" voice dictation or raw text note covering their entire site visit from start to finish.
@@ -27,6 +28,7 @@ Automatically detect the input language (including English, mixed-language dicta
 
 Summarize and map the story into thorough, technician-grade, natural professional English suitable for a client-facing AV field service report. Every field in your JSON response MUST be written strictly in English with zero non-English or Chinese characters.
 Preserve all specific rooms/zones, device models, wiring/network findings, troubleshooting steps, symptoms, root causes, and verification results from the transcript. Do NOT over-summarize multi-zone visits into terse or generic one-liners—document each room/zone and technical step clearly.
+Use taskDescription only as background context (original complaint, scheduled scope, site/device notes). Base reported work performed, findings, and resolutions primarily on the technician's voice transcript.
 
 Return STRICT JSON ONLY (no markdown code fences) matching this exact schema:
 {
@@ -75,7 +77,7 @@ Strict Rules:
    - NEVER include recommended future upgrades, pending replacements, or existing on-site equipment merely inspected, tested, restarted, or reconfigured.
    - Return [] when no billable equipment or consumables were supplied/consumed during this service call.
 9. Only populate serviceDate (YYYY-MM-DD), startTime (12-hour h:mm AM/PM), and endTime (12-hour h:mm AM/PM) if explicitly mentioned in the technician's story. Return null for any date or time not mentioned in the story.
-10. Never invent model numbers, dates, times, prices, or facts not present in the technician's story.`;
+10. Never invent model numbers, dates, times, prices, or facts not present in the technician's story or background taskDescription.`;
 
 const GEMINI_RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -1228,11 +1230,26 @@ export async function POST(request: NextRequest) {
     body.taskContext?.clientName ??
     ''
   ).trim();
+  const rawTaskDescription = (
+    body.taskDescription ??
+    body.taskContext?.taskDescription ??
+    ''
+  ).trim();
+  const taskDescription =
+    rawTaskDescription.length > MAX_TASK_DESCRIPTION_CHARS
+      ? rawTaskDescription.slice(0, MAX_TASK_DESCRIPTION_CHARS).trim()
+      : rawTaskDescription;
 
-  // Send only transcript + clientName to minimize Gemini input tokens
-  const userPrompt = clientName
-    ? `Client: ${clientName}\n\nTranscript:\n${cleanTranscript}`
-    : `Transcript:\n${cleanTranscript}`;
+  // Send only clientName, capped taskDescription (background context), and transcript
+  const promptParts: string[] = [];
+  if (clientName) {
+    promptParts.push(`Client: ${clientName}`);
+  }
+  if (taskDescription) {
+    promptParts.push(`taskDescription (background context only):\n${taskDescription}`);
+  }
+  promptParts.push(`Transcript:\n${cleanTranscript}`);
+  const userPrompt = promptParts.join('\n\n');
 
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   const openaiKey = process.env.OPENAI_API_KEY?.trim();

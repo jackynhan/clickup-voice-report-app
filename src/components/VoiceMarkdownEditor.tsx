@@ -7,8 +7,11 @@ import {
   Bold,
   Check,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Edit3,
   Eye,
+  FileText,
   Heading3,
   LayoutList,
   List,
@@ -33,6 +36,8 @@ interface VoiceMarkdownEditorProps {
   summaryNotesMarkdown: string;
   structuredDraft?: StructuredReportDraft;
   clientName: string;
+  taskDescription: string;
+  onTaskDescriptionChange: (taskDescription: string) => void;
   onRawTranscriptChange: (transcript: string) => void;
   onMarkdownChange: (nextMarkdown: string) => void;
   onStructuredDraftChange: (
@@ -46,14 +51,28 @@ const SAMPLE_WHOLE_STORY =
   'On December 21, 2026 from 2:00 PM to 3:30 PM, arrived at the 18th Floor Boardroom where the client reported noticeable far-end echo during Microsoft Teams meetings and intermittent 2-second black screens when connecting laptops via the table USB-C cable. Inspected the Q-SYS DSP configuration and HDMI matrix, finding that the Q-SYS AEC reference routing was misconfigured and the under-table USB-C connector was loose, causing intermittent signal drops. Reconfigured the Q-SYS AEC reference routing, used two Cat6 patch cables to replace damaged rack jumpers, re-seated and strain-relieved the under-table USB-C connection, and ran two test Microsoft Teams calls with client IT confirming echo was eliminated and video remained stable. Completed operational handover with the client. For follow-up, ask Daniel to schedule a return visit to re-pull the under-table cabling and update the system schematic. Also recommend quoting 1 replacement 3m active USB-C cable and 1 Shure MXA920 ceiling array microphone upgrade.';
 
 const MAX_CLIENT_PARSE_CACHE = 20;
+const MAX_TASK_DESCRIPTION_CONTEXT_CHARS = 1500;
 const clientParseCache = new Map<string, VoiceParseResponse>();
 
+function normalizeTaskDescriptionContext(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return trimmed.length > MAX_TASK_DESCRIPTION_CONTEXT_CHARS
+    ? trimmed.slice(0, MAX_TASK_DESCRIPTION_CONTEXT_CHARS).trim()
+    : trimmed;
+}
+
 /**
- * Deterministic 64-bit dual-FNV-1a hash of the normalized transcript + clientName
- * so unchanged stories reuse cached AI summaries with zero extra Gemini calls.
+ * Deterministic 64-bit dual-FNV-1a hash of the normalized transcript + clientName + taskDescription
+ * so unchanged inputs reuse cached AI summaries while description edits trigger a fresh summary.
  */
-function hashTranscriptKey(transcript: string, clientName: string): string {
-  const input = `${clientName.trim().toLowerCase()}\u0000${transcript.trim()}`;
+function hashTranscriptKey(
+  transcript: string,
+  clientName: string,
+  taskDescription: string
+): string {
+  const cappedDesc = normalizeTaskDescriptionContext(taskDescription);
+  const input = `${clientName.trim().toLowerCase()}\u0000${cappedDesc}\u0000${transcript.trim()}`;
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
   for (let i = 0; i < input.length; i += 1) {
@@ -87,6 +106,8 @@ export function VoiceMarkdownEditor({
   summaryNotesMarkdown,
   structuredDraft,
   clientName,
+  taskDescription,
+  onTaskDescriptionChange,
   onRawTranscriptChange,
   onMarkdownChange,
   onStructuredDraftChange,
@@ -94,6 +115,9 @@ export function VoiceMarkdownEditor({
 }: VoiceMarkdownEditorProps) {
   const [viewMode, setViewMode] = useState<'fields' | 'markdown' | 'preview'>(
     'fields'
+  );
+  const [showTaskDescription, setShowTaskDescription] = useState<boolean>(
+    () => taskDescription.trim().length > 0
   );
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -136,7 +160,13 @@ export function VoiceMarkdownEditor({
     setParseError(null);
 
     const trimmedClientName = clientName.trim();
-    const transcriptHash = hashTranscriptKey(story, trimmedClientName);
+    const cappedTaskDescription =
+      normalizeTaskDescriptionContext(taskDescription);
+    const transcriptHash = hashTranscriptKey(
+      story,
+      trimmedClientName,
+      cappedTaskDescription
+    );
     const cached = clientParseCache.get(transcriptHash);
     if (cached) {
       setLastParseResult({
@@ -158,6 +188,9 @@ export function VoiceMarkdownEditor({
         body: JSON.stringify({
           transcript: story,
           ...(trimmedClientName ? { clientName: trimmedClientName } : {}),
+          ...(cappedTaskDescription
+            ? { taskDescription: cappedTaskDescription }
+            : {}),
         }),
       });
 
@@ -263,7 +296,8 @@ export function VoiceMarkdownEditor({
   const isUpToDate = Boolean(
     lastSummarizedHash &&
       rawTranscript.trim() &&
-      hashTranscriptKey(rawTranscript, clientName) === lastSummarizedHash
+      hashTranscriptKey(rawTranscript, clientName, taskDescription) ===
+        lastSummarizedHash
   );
 
   const hasStructuredContent = Boolean(
@@ -273,6 +307,8 @@ export function VoiceMarkdownEditor({
       currentDraft.actionsTaken.length > 0 ||
       currentDraft.testingAndHandover.trim()
   );
+
+  const trimmedDescriptionLength = taskDescription.trim().length;
 
   return (
     <section
@@ -290,6 +326,61 @@ export function VoiceMarkdownEditor({
         <p className="mt-0.5 text-xs text-slate-500">
           Dictate or type your entire visit naturally. Gemini summarizes your story into clean English and auto-fills all sections below without touching uploaded photos or diagrams.
         </p>
+      </div>
+
+      {/* ClickUp Task Description (Background Context for Technician & AI) */}
+      <div className="rounded-xl border border-slate-200 bg-slate-50/70">
+        <button
+          id="btn-toggle-task-description"
+          type="button"
+          onClick={() => setShowTaskDescription((prev) => !prev)}
+          aria-expanded={showTaskDescription}
+          className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <FileText className="h-3.5 w-3.5 shrink-0 text-blue-700" />
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+              Task Description
+            </span>
+            {trimmedDescriptionLength > 0 ? (
+              <span className="rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-[10px] font-semibold text-blue-800">
+                AI Context
+              </span>
+            ) : (
+              <span className="text-[11px] font-normal text-slate-400">
+                (Optional background notes)
+              </span>
+            )}
+          </div>
+          {showTaskDescription ? (
+            <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
+          ) : (
+            <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+          )}
+        </button>
+
+        {showTaskDescription && (
+          <div className="border-t border-slate-200/80 px-3.5 pb-3 pt-2.5 space-y-1.5">
+            <textarea
+              id="field-task-description"
+              rows={3}
+              value={taskDescription}
+              onChange={(e) => onTaskDescriptionChange(e.target.value)}
+              placeholder="ClickUp task description (original client complaint, scheduled scope, or site/device notes)..."
+              className="w-full rounded-xl border border-slate-300 bg-white p-2.5 text-xs leading-relaxed text-slate-800 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>
+                Used only as background context when summarizing; reported work comes from your voice story.
+              </span>
+              {trimmedDescriptionLength > MAX_TASK_DESCRIPTION_CONTEXT_CHARS && (
+                <span className="font-medium text-amber-700">
+                  First {MAX_TASK_DESCRIPTION_CONTEXT_CHARS.toLocaleString()} chars sent to AI
+                </span>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* PART A: Raw Story Input (Strictly Separate from Structured Output) */}
